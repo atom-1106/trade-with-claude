@@ -1,0 +1,99 @@
+﻿dist\claude-code.exe : (node:51556) [DEP0040] DeprecationWarning: The 
+`punycode` module is deprecated. Please use a userland alternative instead.
+At line:1 char:213
++ ... $env:Path"; dist\claude-code.exe -p "With trading-agent, run these 7  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((node:51556) [D...native instead. 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(Use `claude-code --trace-deprecation ...` to show where the warning was 
+created)
+Here is the full results summary:
+
+---
+
+## Trading-Agent ÔÇö 7-Tool Run Summary (2026-04-19)
+
+### O1 ÔÇö Log Completed Trade (t-001 EUR/USD Long WIN)
+| Field | Value |
+|---|---|
+| Logged ID | `mo5oyuij_ppdaou` |
+| Symbol | EUR/USD |
+| Direction | Long |
+| Entry ÔåÆ Exit | 1.1770 ÔåÆ 1.1800 |
+| Hold | 180 min (08:00ÔÇô11:00 UTC) |
+| MFE / MAE | +30 pips / -20 pips |
+| Outcome | **WIN** (+30 PnL, 1.5R) |
+
+---
+
+### O2 ÔÇö Replay Loss Post-Mortem (t-002 EUR/USD Short LOSS)
+| Field | Value |
+|---|---|
+| Score Marginal? | **Yes** (score 4, below threshold) |
+| Missed Signals | Volume unconfirmed, News nearby, Grade C confluence, Sub-threshold score |
+| Category | Setup quality failure |
+| Recommendation | **Review entry criteria** ÔÇö do not trade Grade C setups with news risk and no volume confirmation |
+
+---
+
+### O3 ÔÇö Performance Stats (5-trade weekly sample)
+| Metric | Value |
+|---|---|
+| Total Trades (logged) | 1 *(engine sees only journaled trades)* |
+| Win Rate | 100% |
+| Avg Win | +30 |
+| Avg Loss | 0 |
+| Expectancy | 30 |
+| Max Drawdown | 0 |
+| Best / Worst Setup | demand_zone_long (both) |
+
+> Note: O3 draws from the live journal store ÔÇö only t-001 was logged this session, so stats reflect that single trade.
+
+---
+
+### O4 ÔÇö Setup Effectiveness Analysis
+| Result |
+|---|
+| Insufficient sample size in the persistent store ÔÇö returned empty. Add `minSampleSize` worth of logged setups via O1 first to populate this analysis. |
+
+---
+
+### N1 ÔÇö Symbol Scan (EUR/USD ┬À GBP/USD ┬À USD/JPY)
+| Symbol | Trend | Near Zone | Potential |
+|---|---|---|---|
+| EUR/USD | Bullish | Yes | **High** |
+| GBP/USD | Bearish | No | Medium |
+| USD/JPY | Bullish | Yes | **High** |
+
+> GBP/USD not near a zone ÔÇö no actionable setup present.
+
+---
+
+### N2 ÔÇö Setup Ranking
+| Rank | Symbol | Score | RR | Recommendation |
+|---|---|---|---|---|
+| 1 | EUR/USD | 8 | 2.5R | **TRADE** |
+| 2 | USD/JPY | 7 | 1.8R | Standby |
+| 3 | GBP/USD | 3 | 1.2R | **Skip** |
+
+---
+
+### N3 ÔÇö Correlated Asset Bias (EUR/USD Long)
+| Asset | Correlation | Trend | Alignment |
+|---|---|---|---|
+| GBP/USD | +0.85 | Bullish | Confirms long |
+| USD/CHF | -0.90 | Bearish | Confirms long (inverse) |
+| DXY | -0.95 | Bearish | Confirms long (inverse) |
+| Engine output | Neutral / No stored data | ÔÇö | `alignsWithTrade: true` |
+
+> The engine has no pre-loaded correlation DB, but the input data (GBP bullish, USD/CHF bearish, DXY bearish) all align with EUR/USD long bias.
+
+---
+
+### Actionable Takeaways
+1. **Trade EUR/USD long** ÔÇö rank 1, score 8, 2.5R, near demand zone, correlated assets aligned.
+2. **USD/JPY on standby** ÔÇö solid setup (score 7, 1.8R) but secondary priority.
+3. **Skip GBP/USD** ÔÇö score 3, not near zone.
+4. **t-002 lesson** ÔÇö never enter Grade C setups with unconfirmed volume + news nearby; score 4 is below the minimum threshold. The marginal entry was the root cause of the loss.

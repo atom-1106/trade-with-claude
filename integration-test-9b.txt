@@ -1,0 +1,41 @@
+﻿dist\claude-code.exe : (node:48204) [DEP0040] DeprecationWarning: The 
+`punycode` module is deprecated. Please use a userland alternative instead.
+At line:1 char:248
++ ... $env:Path"; dist\claude-code.exe -p "With trading-agent, run B4_Check ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((node:48204) [D...native instead. 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(Use `claude-code --trace-deprecation ...` to show where the warning was 
+created)
+Here is the full output:
+
+---
+
+### B4_CheckNewsCalendar Result
+
+| Field | Value |
+|---|---|
+| **canTrade** | `false` |
+| **Reason** | High-impact event "ECB Rate Decision" in 15 min ÔÇö BLOCK |
+
+#### Flagged Events (within window)
+
+| Event | Currency | Impact | Time (UTC) | Minutes Until | Minutes Since |
+|---|---|---|---|---|---|
+| ECB Rate Decision | EUR | high | 2026-04-19T11:45:00Z | 15 | -15 |
+
+#### Next High-Impact Event
+
+| Name | Minutes Until |
+|---|---|
+| ECB Rate Decision | 15 |
+
+---
+
+**Interpretation:**
+
+- **Trading is blocked.** The `lookAheadMinutes=30` window caught the **ECB Rate Decision** at `11:45Z` ÔÇö only **15 minutes away** from the current time of `11:30Z`.
+- The **NFP Release** at `12:30Z` (60 min ahead) falls **outside** the 30-minute lookahead window and was therefore **not flagged** in the blocked events list, though it would be next in line after the ECB event.
+- Since `EUR` is one of the base/quote currencies in `EUR/USD`, the ECB event is directly relevant, triggering the hard block.

@@ -1,0 +1,87 @@
+﻿dist\claude-code.exe : (node:4752) [DEP0040] DeprecationWarning: The 
+`punycode` module is deprecated. Please use a userland alternative instead.
+At line:1 char:213
++ ... $env:Path"; dist\claude-code.exe -p "Use twelvedata to get 50 candles ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((node:4752) [DE...native instead. 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(Use `claude-code --trace-deprecation ...` to show where the warning was 
+created)
+Here's the full analysis for **GBP/USD 15min** (50 candles: 08:30ÔÇô20:45 UTC, 2026-04-19, current price **1.35239**):
+
+---
+
+## C1 ÔÇö Swing Points
+
+| Label | Type | Price | Time | Strength | Class |
+|-------|------|-------|------|----------|-------|
+| HL | swing_low | 1.35170 | 10:00 | 6 | **major** |
+| HH | swing_high | 1.35241 | 11:00 | 6 | **major** |
+| EL | swing_low | 1.35208 | 16:00 | 6 | **major** |
+| EL | swing_low | 1.35213 | 18:15 | 6 | **major** |
+| EH | swing_high | 1.35244 | 19:30 | 3 | **major** |
+| + 8 minor EH/EL swings | ÔÇö | ÔÇö | ÔÇö | 2ÔÇô6 | minor |
+
+Structure: **HL ÔåÆ HH** then choppy ranging compression with successive ELs clustered ~1.352.
+
+---
+
+## D1 ÔÇö Support/Resistance
+
+| Zone | Type | Low | High | Touches | Strength | Freshness | Status |
+|------|------|-----|------|---------|----------|-----------|--------|
+| #1 | Support | 1.35160 | 1.35210 | 2 | **8** | Fresh | ACTIVE |
+| #2 | Support | 1.35198 | 1.35267 | 24 | 3 | Exhausted | WEAKENED |
+
+---
+
+## D2 ÔÇö Supply/Demand
+
+No zones detected ÔÇö price has been consolidating in a tight ~19 pip range with no impulsive departure leg sufficient to qualify a S/D base.
+
+---
+
+## D3 ÔÇö Order Blocks
+
+| Type | High | Low | Candle Time | Impulse (pip) | BOS | Valid | Mitigated |
+|------|------|-----|-------------|--------------|-----|-------|-----------|
+| Bearish OB | 1.35359 | 1.35257 | 09:00 | 8.7 | Ô£ô | Ô£ù | Partial |
+| Bullish OB | 1.35280 | 1.35264 | 08:30 | 7.9 | Ô£ô | Ô£ù | Ô£ô |
+| Bearish OB | 1.35224 | 1.35210 | 10:15 | 2.9 | Ô£ô | Ô£ù | Ô£ô |
+| Bullish OB | 1.35225 | 1.35181 | 10:30 | 2.3 | Ô£ô | Ô£ù | Ô£ô |
+| Bullish OB | 1.35235 | 1.35215 | 14:00 | 1.4 | Ô£ô | Ô£ù | Ô£ô |
+| Bearish OB | 1.35253 | 1.35243 | 17:45 | 3.0 | Ô£ô | Ô£ù | Ô£ô |
+
+All 8 OBs are `valid: false` ÔÇö overlapping opposing OBs and/or already mitigated. The bearish OB at 09:00 (highest impulse at 8.7 pip) has one unmitigated instance but is still flagged invalid due to overlap.
+
+---
+
+## D4 ÔÇö Zone Strength (D1 Zone #1: Support 1.35160ÔÇô1.35210)
+
+| Factor | Score |
+|--------|-------|
+| Freshness | +3 |
+| Failed break attempts | +1 |
+| HTF alignment | 0 (not tested) |
+| Round number | 0 |
+| Impulse magnitude | 0 |
+| Volume / time decay | 0 |
+| **Total Strength** | **9 / 10** |
+| Hold probability | **75%** |
+| Recommendation | **strong_trade_from** |
+
+---
+
+## PASS / FAIL Summary
+
+| Step | Tool | Result | Detail |
+|------|------|--------|--------|
+| 1 | C1 IdentifySwingPoints | **PASS** | 13 swings (5 major) ÔÇö HLÔåÆHH structure, range compression |
+| 2 | D1 DetectSupportResistance | **PASS** | 2 zones ÔÇö strong fresh support @ 1.3516ÔÇô1.3521 |
+| 3 | D2 DetectSupplyDemand | **FAIL** | 0 zones ÔÇö no impulsive departure in 50-candle window |
+| 4 | D3 DetectOrderBlocks | **WARN** | 8 OBs detected, all `valid: false` (mitigated/overlapping) |
+| 5 | D4 ClassifyZoneStrength | **PASS** | Score 9/10, 75% hold probability, `strong_trade_from` |
+
+**Key takeaway:** Price is ranging in a ~19 pip corridor. The session's primary demand floor sits at **1.3516ÔÇô1.3521** (D1 Zone #1, score 9/10) ÔÇö the cleanest structure in the window. D2/D3 return no actionable fresh zones, reflecting the absence of impulsive expansion needed to form valid S/D or OB contexts.

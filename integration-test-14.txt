@@ -1,0 +1,32 @@
+﻿dist\claude-code.exe : (node:54740) [DEP0040] DeprecationWarning: The 
+`punycode` module is deprecated. Please use a userland alternative instead.
+At line:1 char:213
++ ... $env:Path"; dist\claude-code.exe -p "With trading-agent: 1) K5_SaveEn ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((node:54740) [D...native instead. 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(Use `claude-code --trace-deprecation ...` to show where the warning was 
+created)
+---
+
+## Results Summary
+
+| # | Tool | Status | Key Outputs |
+|---|------|--------|-------------|
+| **1** | **K5_SaveEntrySnapshot** | Ô£à Saved | `snapshotId: mo5p0zlu_ccepdu` ┬À `setupId: snap-001` ┬À SHA256 hash recorded |
+| **2** | **H1_WaitForCandleClose** | Ô£à Closed | `candleClosed: true` ┬À `remainingSeconds: 0` ┬À Shape: **confirming** |
+| **3** | **H2_DetectRecoveryCandle** | Ô£à Detected | `strongRecovery: true` ┬À Body: **82.1%** ┬À `1.21├ù avg body` ┬À Recommendation: **wait** |
+
+---
+
+### Interpretation
+
+**K5** ÔÇö Snapshot `snap-001` is immutably locked with ATR 0.00015, score 8/10, and SL at 1.175. The hash ensures no post-hoc editing.
+
+**H1** ÔÇö The 10:00 candle is confirmed closed with a "confirming" shape. The hard gate is cleared ÔÇö entry mid-candle is no longer a risk.
+
+**H2** ÔÇö The 10:15 recovery candle is strong (82% body, closed bullish past the rejection level), but the tool returns `recommendation: wait`. This is likely a caution flag ÔÇö the recovery is real but the signal candle index is still early. Hold for the next candle to confirm follow-through before committing to entry.
+
+> **Net read:** Structure is confirmed, snapshot is locked, recovery is genuine ÔÇö but H2 advises waiting for additional confirmation before triggering the long at the 1.175 SL zone.

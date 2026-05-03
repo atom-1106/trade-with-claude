@@ -1,0 +1,49 @@
+﻿dist\claude-code.exe : (node:22728) [DEP0040] DeprecationWarning: The 
+`punycode` module is deprecated. Please use a userland alternative instead.
+At line:1 char:213
++ ... $env:Path"; dist\claude-code.exe -p "Use twelvedata to get 50 candles ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((node:22728) [D...native instead. 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(Use `claude-code --trace-deprecation ...` to show where the warning was 
+created)
+All 6 tools complete. Here's the full breakdown:
+
+---
+
+## EUR/USD 15min ÔÇö Analysis Summary (2026-04-19 11:30Z)
+
+**Data:** 50 candles | Range: 1.17629 ÔÇô 1.17757 | Latest close: **1.17735**
+
+---
+
+### Results Table
+
+| # | Tool | Input | Result | Status |
+|---|------|-------|--------|--------|
+| 1 | **H1 CandleClose** | idx 49, close 1.17735, zone 1.176ÔÇô1.178 | `candleClosed: true` ÔÇö shape "confirming". Close at **1.17735 is inside zone** (not above 1.178, not below 1.176) | **PASS** Ô£ô |
+| 2 | **H2 RecoveryCandle** | sweepCandle idx 4 (low 1.17629), nextCandle idx 5, bearish_sweep | `strongRecovery: false` ÔÇö bodyPercent 92%, body 1.92├ù avg but `closedInDirection: false`. Rec: **skip** | **FAIL** Ô£ù |
+| 3 | **H5 Confluence** | 5 factors at 1.177 (zone├ù3, fvg├ù2, ob├ù2, htfBias├ù3, vol├ù1) | `grade: A+`, totalWeight **11/11**, allBullish: true, noConflict | **PASS** Ô£ô |
+| 4 | **E3 LiquiditySweep** | sell_side @ 1.17629, buy_side @ 1.17757 | `sweeps: []` ÔÇö No confirmed sweeps detected in series | **FAIL** Ô£ù |
+| 5 | **E4 Inducement** | swing_high 1.17757, swing_low 1.17629, trend bearish | `inducements: []` ÔÇö No inducement traps identified | **FAIL** Ô£ù |
+| 6 | **E5 StopHunt** | sell_side pool @ 1.17629 (strength strong, swept: false) | `patterns: []` ÔÇö No Judas swing / false break pattern found | **FAIL** Ô£ù |
+
+---
+
+### Key Observations
+
+**PASS (2/6):**
+- **H1** ÔÇö Latest candle is closed and confirmed. Price sits **inside** the 1.176ÔÇô1.178 zone at 1.17735, with no decisive break above or below yet.
+- **H5** ÔÇö Confluence at 1.177 is **grade A+** with max weight 11. Zone, FVG, and HTF bias all align bullish. OB and volume are neutral but present.
+
+**FAIL (4/6):**
+- **H2** ÔÇö The post-sweep candle (idx 5) has a large body but `closedInDirection: false` ÔÇö it did not close decisively in the bullish recovery direction. No entry confirmation.
+- **E3/E4/E5** ÔÇö The engine found no confirmed sweeps, inducements, or stop-hunt patterns. The sell-side pool at **1.17629 remains unswept** per the algo. The wicks on idx 4 (low 1.17629) and idx 8 (low 1.17647) penetrated the level but did not meet the confirmation criteria (likely insufficient candle count or no reversal close required by the model).
+
+---
+
+### Interpretation
+
+The confluence stack at 1.177 is excellent (A+), but **execution gates are not met**: no confirmed sweep, no clean recovery candle, and no stop-hunt pattern. The sell-side pool at 1.17629 is still live. **Price needs to re-test and sweep 1.17629 with a strong bullish recovery candle before this setup qualifies for entry.**

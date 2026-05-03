@@ -1,0 +1,14 @@
+# Atlas v2 Graphiti projector — Python deps
+# Pinned to known-working versions; bump deliberately.
+graphiti-core==0.7.6        # temporal-KG library from Zep AI
+falkordb==1.0.10            # Redis-module graph backend
+redis>=5.0.1,<6             # for stream consumer group
+fastapi==0.115.5            # /search and /health endpoints
+uvicorn[standard]==0.32.1   # ASGI server
+pydantic==2.10.3            # settings + payload validation
+pydantic-settings==2.6.1
+google-genai==0.3.0         # Gemini Flash for free-text extraction
+python-dateutil==2.9.0.post0
+# Dev / test
+pytest==8.3.4
+pytest-asyncio==0.25.0

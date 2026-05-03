@@ -1,0 +1,232 @@
+﻿==== setup 8 outcome= invalidated
+  payload: side= undefined entry= undefined sl= 78410 tp= undefined trigger= {"type":"price_break","level":78410}
+  mistakes => [
+  {
+    "note": "The target at 78340 was missed by a mere $2.42 before the price reversed, causing the trade to be stopped out at breakeven.",
+    "class": "target_too_ambitious",
+    "evidence": [
+      "Price missed 78340 target by $2.42 (low was 78342.42)"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 12 outcome= sl_hit
+  payload: side= undefined entry= undefined sl= undefined tp= undefined trigger= {"type":"price_touch","level":78380}
+  mistakes => [
+  {
+    "note": "Stop loss was placed at 78360, only 9 points below the recent sweep low of 78369. A 20-point total risk on BTC/USD is extremely tight, especially immediately following a volatile wick that already stopped out a previous setup.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "78360",
+      "78369",
+      "rationale"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  },
+  {
+    "note": "The agent immediately re-entered a long position after the previous setup's SL was breached, indicating potential revenge trading or failure to wait for higher timeframe confirmation after an invalidation.",
+    "class": "duplicate_setup",
+    "evidence": [
+      "analysis"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+  context_gaps => [
+  {
+    "note": "There is no reference to ATR or current volatility metrics, which would have likely shown that a 20-point stop on BTC/USD is within normal market noise.",
+    "class": "atr_missing",
+    "evidence": [],
+    "unattributed": true,
+    "candleIndexes": []
+  }
+]
+==== setup 13 outcome= tp_hit
+  payload: side= undefined entry= undefined sl= 78400 tp= undefined trigger= {"type":"close_above","level":78385}
+  tool_gaps => [
+  {
+    "note": "Pipeline reported stale data during the trade, forcing the agent to take protective action by trailing the stop loss.",
+    "class": "tool_returned_stale_data",
+    "evidence": [
+      "pipeline.abortReason (stale data)",
+      "v:4"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 20 outcome= sl_hit
+  payload: side= undefined entry= undefined sl= undefined tp= undefined trigger= {"type":"price_touch","level":78742.68,"epsilon":2.5}
+  mistakes => [
+  {
+    "note": "Entering long shortly after a buyside liquidity sweep is risky, as such sweeps typically signal a local top and precede deeper retracements or reversals.",
+    "class": "wrong_direction",
+    "evidence": [
+      "analysis"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  },
+  {
+    "note": "A ~47-point stop loss on BTC/USD is extremely tight and highly vulnerable to normal market noise, especially during the volatility following a liquidity sweep.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "stop",
+      "entry"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+  context_gaps => [
+  {
+    "note": "A 4H bullish bias is cited, but no specific HTF swing levels are provided to validate the strength of the 1m support zone.",
+    "class": "htf_swing_levels_missing",
+    "evidence": [
+      "analysis",
+      "rationale"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 29 outcome= tp_hit
+  payload: side= undefined entry= undefined sl= 78695 tp= undefined trigger= {"type":"close_above","level":78605}
+==== setup 35 outcome= sl_hit
+  payload: side= undefined entry= undefined sl= undefined tp= undefined trigger= {"type":"price_break","level":78743}
+  mistakes => [
+  {
+    "note": "Stop loss of 28 points on BTC/USD is extremely tight. The trade was triggered and stopped out within 4 milliseconds, indicating the stop was vulnerable to standard spread widening or micro-wicks.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "78743",
+      "78715",
+      "2026-05-03T18:00:44.309Z",
+      "2026-05-03T18:00:44.313Z"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+  context_gaps => [
+  {
+    "note": "The instantaneous trigger and stop out (4ms difference) suggests spread widening or extreme tick volatility that wasn't accounted for in the setup.",
+    "class": "spread_state_missing",
+    "evidence": [
+      "2026-05-03T18:00:44.309Z",
+      "2026-05-03T18:00:44.313Z"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 36 outcome= sl_hit
+  payload: side= undefined entry= undefined sl= undefined tp= undefined trigger= {"type":"price_break","level":78725}
+  mistakes => [
+  {
+    "note": "Stop loss placed at 78710, just $1 below the local low of 78711. This leaves no room for spread or minor wicks in BTC/USD, leading to a premature stop out.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "78710",
+      "78711",
+      "payload.analysis"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+  context_gaps => [
+  {
+    "note": "No ATR or volatility metric was provided to inform stop placement, resulting in a 15-point stop on BTC which is statistically too tight.",
+    "class": "atr_missing",
+    "evidence": [
+      "payload.analysis"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 37 outcome= sl_hit
+  payload: side= undefined entry= undefined sl= undefined tp= undefined trigger= {"type":"price_break","level":78706}
+  mistakes => [
+  {
+    "note": "Stop loss placed at 78666, only 4 points below the recent sharp drop low of 78670. This left virtually no room for a liquidity sweep or minor volatility before the anticipated reversal.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "78666",
+      "78670",
+      "analysis"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+  context_gaps => [
+  {
+    "note": "Agent noted a deeper demand level at 78635 but failed to incorporate this into the stop loss placement for the breakout setup, suggesting a lack of clear HTF swing level integration for risk definition.",
+    "class": "htf_swing_levels_missing",
+    "evidence": [
+      "78635",
+      "analysis"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 39 outcome= invalidated
+  payload: side= undefined entry= undefined sl= 78680 tp= undefined trigger= {"type":"price_touch","level":78680}
+  mistakes => [
+  {
+    "note": "The stop loss was trailed to breakeven too aggressively after a minor advance, causing the trade to be stopped out prematurely on a retest of the entry level.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "v:8",
+      "v:9"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 44 outcome= sl_hit
+  payload: side= undefined entry= undefined sl= undefined tp= undefined trigger= {"type":"price_break","level":78755}
+  mistakes => [
+  {
+    "note": "Stop loss of 20 points (78755 to 78735) on BTC is extremely tight, resulting in an immediate stop out within 5 milliseconds of the trigger.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "stopLoss:78735",
+      "entry:78755",
+      "triggeredAt:2026-05-03T19:00:44.632Z",
+      "exitTs:2026-05-03T19:00:44.637Z"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+  context_gaps => [
+  {
+    "note": "Lack of ATR or volatility context led to placing a 20-point stop on BTC, which is likely well within normal noise or spread.",
+    "class": "atr_missing",
+    "evidence": [
+      "analysisId:735"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]
+==== setup 45 outcome= sl_hit
+  payload: side= undefined entry= undefined sl= undefined tp= undefined trigger= {"type":"price_touch","level":78718}
+  mistakes => [
+  {
+    "note": "Stop loss was placed at 78690, which is directly in the path of the acknowledged deeper liquidity sweep at 78695 and well above the 78635 bid level.",
+    "class": "stop_too_tight",
+    "evidence": [
+      "analysis"
+    ],
+    "unattributed": false,
+    "candleIndexes": []
+  }
+]

@@ -1,0 +1,1 @@
+Use the Read tool to read sample.txt and tell me how many lines it has. Reply with just the number.

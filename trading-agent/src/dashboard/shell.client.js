@@ -1,0 +1,2462 @@
+/* eslint-disable */
+// Main Dashboard shell — sidebar navigation + iframe panels.
+// IMPORTANT: no backtick or dollar-brace template markers (regression
+// invariant — see dashboard.shell.test.ts).
+
+(function () {
+  "use strict";
+
+  function $(s, r) {
+    return (r || document).querySelector(s);
+  }
+  function $$(s, r) {
+    return Array.prototype.slice.call((r || document).querySelectorAll(s));
+  }
+
+  // Endpoints injected by the server on the <body data-*> element.
+  var CRITIC_URL = document.body.getAttribute("data-critic-url") || "";
+  var OPERATOR_URL = document.body.getAttribute("data-operator-url") || "";
+
+  function fmtMs(ms) {
+    if (ms == null) return "—";
+    if (ms < 1000) return ms + "ms";
+    if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
+    var m = Math.floor(ms / 60000),
+      s = Math.floor((ms % 60000) / 1000);
+    if (ms < 3600000) return m + "m " + s + "s";
+    var h = Math.floor(ms / 3600000),
+      mm = Math.floor((ms % 3600000) / 60000);
+    return h + "h " + mm + "m";
+  }
+  function fmtAgo(ts) {
+    if (!ts) return "—";
+    var d = Date.now() - ts;
+    if (d < 1000) return "just now";
+    if (d < 60000) return Math.floor(d / 1000) + "s ago";
+    if (d < 3600000) return Math.floor(d / 60000) + "m ago";
+    return Math.floor(d / 3600000) + "h ago";
+  }
+
+  // ── Toasts ───────────────────────────────────────────────────────────
+  function toast(msg, kind) {
+    var box = $("#toasts");
+    if (!box) return;
+    var el = document.createElement("div");
+    el.className = "toast " + (kind || "info");
+    el.innerHTML =
+      '<span class="ico">' +
+      (kind === "ok" ? "✓" : kind === "err" ? "✕" : "•") +
+      "</span><span></span>";
+    el.lastChild.textContent = msg;
+    box.appendChild(el);
+    setTimeout(function () {
+      el.classList.add("fade");
+    }, 2200);
+    setTimeout(function () {
+      el.remove();
+    }, 2500);
+  }
+
+  // ── Routing ──────────────────────────────────────────────────────────
+  function currentView() {
+    var h = (location.hash || "#overview").replace(/^#/, "");
+    if (
+      h !== "overview" &&
+      h !== "operator" &&
+      h !== "critic" &&
+      h !== "config" &&
+      h !== "watchlist" &&
+      h !== "timeline" &&
+      h !== "reviews" &&
+      h !== "backlog"
+    )
+      return "overview";
+    return h;
+  }
+
+  function setView(name) {
+    if (location.hash !== "#" + name) location.hash = name;
+    $$(".navitem").forEach(function (el) {
+      el.classList.toggle("on", el.getAttribute("data-view") === name);
+    });
+    $$(".view").forEach(function (el) {
+      el.classList.toggle("on", el.getAttribute("data-view") === name);
+    });
+    var sub = $("#crumb-sub");
+    if (sub) {
+      var labels = {
+        overview: "Overview",
+        operator: "Trading Worker",
+        critic: "Critic Triage",
+        config: "Configuration",
+        watchlist: "Active Watchlist",
+        timeline: "Setup Timeline",
+        reviews: "Setup Reviews",
+        backlog: "Improvement Backlog",
+      };
+      sub.textContent = labels[name] || name;
+    }
+    if (name === "overview") {
+      refreshOverview();
+      refreshProcesses();
+    }
+    if (name === "operator") loadIframe("operator", OPERATOR_URL);
+    if (name === "critic") loadIframe("critic", CRITIC_URL);
+    if (name === "config") loadConfig();
+    if (name === "watchlist") loadWatchlist();
+    if (name === "timeline") initTimelinePanel();
+    if (name === "reviews") loadReviews();
+    if (name === "backlog") loadBacklog();
+  }
+
+  function loadIframe(view, url) {
+    var f = document.querySelector('iframe[data-view="' + view + '"]');
+    if (!f || !url) return;
+    if (!f.getAttribute("src")) f.setAttribute("src", url);
+  }
+
+  // ── Overview aggregation ─────────────────────────────────────────────
+  function fetchJson(url) {
+    return fetch(url, { mode: "cors" })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
+  function renderOpKpis(status, rows) {
+    var box = $("#op-kpis");
+    if (!box) return;
+    if (!status) {
+      box.innerHTML =
+        '<div class="kpi err"><div class="kt">offline</div><div class="kv">—</div><div class="ks">cannot reach operator</div></div>';
+      return;
+    }
+    var sched = status.paused
+      ? "Paused"
+      : status.running
+        ? "Running"
+        : "Stopped";
+    var schedKind = status.paused ? "warn" : status.running ? "ok" : "crit";
+    var trade = 0,
+      gate = 0,
+      err = 0,
+      noTrade = 0;
+    (rows || []).forEach(function (r) {
+      if (r.verdict === "TRADE") trade++;
+      else if (r.verdict === "error") err++;
+      else if (String(r.verdict || "").indexOf("gate") === 0) gate++;
+      else if (r.verdict === "NO_TRADE") noTrade++;
+    });
+    box.innerHTML =
+      "" +
+      '<div class="kpi ' +
+      schedKind +
+      '"><div class="kt">scheduler</div><div class="kv">' +
+      sched +
+      '</div><div class="ks">profile ' +
+      status.profile +
+      "</div></div>" +
+      '<div class="kpi"><div class="kt">symbols</div><div class="kv">' +
+      status.symbols.length +
+      '</div><div class="ks">' +
+      status.maxConcurrency +
+      " concurrent</div></div>" +
+      '<div class="kpi ok"><div class="kt">trades live</div><div class="kv">' +
+      trade +
+      '</div><div class="ks">setups armed</div></div>' +
+      '<div class="kpi warn"><div class="kt">blocked</div><div class="kv">' +
+      gate +
+      '</div><div class="ks">gate stops</div></div>' +
+      '<div class="kpi muted"><div class="kt">no trade</div><div class="kv">' +
+      noTrade +
+      '</div><div class="ks">below threshold</div></div>' +
+      '<div class="kpi crit"><div class="kt">errors</div><div class="kv">' +
+      err +
+      " / " +
+      status.errorCount +
+      '</div><div class="ks">live / total</div></div>' +
+      '<div class="kpi"><div class="kt">uptime</div><div class="kv">' +
+      fmtMs(status.uptimeMs) +
+      '</div><div class="ks">' +
+      status.tickCount +
+      " ticks</div></div>" +
+      '<div class="kpi"><div class="kt">interval</div><div class="kv">' +
+      fmtMs(status.intervalMs) +
+      '</div><div class="ks">last batch ' +
+      fmtMs(status.lastBatchMs) +
+      "</div></div>";
+
+    var sym = $("#op-symbols");
+    if (sym) {
+      if (!rows || !rows.length) {
+        sym.innerHTML =
+          '<div class="empty"><div class="ti">No symbol activity</div></div>';
+      } else {
+        var html = "";
+        rows.slice(0, 10).forEach(function (r) {
+          var k =
+            r.verdict === "TRADE"
+              ? "ok"
+              : r.verdict === "error"
+                ? "crit"
+                : String(r.verdict || "").indexOf("gate") === 0
+                  ? "warn"
+                  : "muted";
+          html +=
+            '<div class="srow"><div class="sleft">' +
+            '<span class="dot-' +
+            k +
+            '"></span>' +
+            "<b>" +
+            r.symbol +
+            "</b>" +
+            '<span class="vbadge ' +
+            k +
+            '">' +
+            r.verdict +
+            "</span>" +
+            (r.grade
+              ? '<span class="grade ' +
+                (r.grade === "A+" || r.grade === "A" ? "ok" : "med") +
+                '">' +
+                r.grade +
+                "</span>"
+              : "") +
+            (r.htfBias
+              ? '<span class="badge layer">' + r.htfBias + "</span>"
+              : "") +
+            "</div>" +
+            '<div class="sright">' +
+            (r.score != null ? "score " + r.score + " · " : "") +
+            fmtAgo(r.at) +
+            "</div></div>";
+        });
+        sym.innerHTML = html;
+      }
+    }
+  }
+
+  function renderCriticKpis(stats, findings) {
+    var box = $("#cr-kpis");
+    if (!box) return;
+    if (!stats && !findings) {
+      box.innerHTML =
+        '<div class="kpi err"><div class="kt">offline</div><div class="kv">—</div><div class="ks">cannot reach critic</div></div>';
+      return;
+    }
+    var sev = (stats && stats.bySeverity) || {};
+    var st = (stats && stats.byStatus) || {};
+    var critical = sev.critical || 0;
+    var high = sev.high || 0;
+    var medium = sev.medium || 0;
+    var low = sev.low || 0;
+    var info = sev.info || 0;
+    var total =
+      (stats &&
+        (stats.totalParents != null ? stats.totalParents : stats.totalAll)) ||
+      (findings ? findings.length : 0);
+    var open =
+      st.open != null
+        ? st.open
+        : (findings || []).filter(function (f) {
+            return f.status === "open" || !f.status;
+          }).length;
+    box.innerHTML =
+      "" +
+      '<div class="kpi ' +
+      (critical > 0 ? "crit" : "ok") +
+      '"><div class="kt">critical</div><div class="kv">' +
+      critical +
+      '</div><div class="ks">must-fix\u00a0now</div></div>' +
+      '<div class="kpi ' +
+      (high > 0 ? "warn" : "") +
+      '"><div class="kt">high</div><div class="kv">' +
+      high +
+      '</div><div class="ks">prioritize</div></div>' +
+      '<div class="kpi"><div class="kt">medium</div><div class="kv">' +
+      medium +
+      '</div><div class="ks">queue</div></div>' +
+      '<div class="kpi muted"><div class="kt">low / info</div><div class="kv">' +
+      (low + info) +
+      '</div><div class="ks">backlog</div></div>' +
+      '<div class="kpi"><div class="kt">open</div><div class="kv">' +
+      open +
+      '</div><div class="ks">all severities</div></div>' +
+      '<div class="kpi"><div class="kt">findings</div><div class="kv">' +
+      total +
+      '</div><div class="ks">all time</div></div>';
+
+    var list = $("#cr-recent");
+    if (list) {
+      var top = (findings || [])
+        .filter(function (f) {
+          return f.status === "open" || !f.status;
+        })
+        .slice(0, 8);
+      if (!top.length) {
+        list.innerHTML =
+          '<div class="empty"><div class="ti">No open findings</div></div>';
+      } else {
+        var html = "";
+        top.forEach(function (f) {
+          var sevK = String(f.severity || "info").toLowerCase();
+          var rule = f.ruleId || f.rule_id;
+          var occ = f.occurrences != null ? f.occurrences : f.occurrence_count;
+          var seenIso = f.lastSeenAt || f.last_seen_at;
+          var seenMs = f.lastSeenMs || (seenIso ? Date.parse(seenIso) : null);
+          html +=
+            '<div class="srow ' +
+            sevK +
+            '"><div class="sleft">' +
+            '<span class="sev ' +
+            sevK +
+            '">' +
+            sevK +
+            "</span>" +
+            "<b>" +
+            (f.title || "(untitled)") +
+            "</b>" +
+            (f.layer
+              ? '<span class="badge layer">' + f.layer + "</span>"
+              : "") +
+            (rule ? '<span class="badge">' + rule + "</span>" : "") +
+            "</div>" +
+            '<div class="sright">' +
+            (occ ? occ + "× · " : "") +
+            fmtAgo(seenMs) +
+            "</div></div>";
+        });
+        list.innerHTML = html;
+      }
+    }
+  }
+
+  function refreshOverview() {
+    if (!OPERATOR_URL) return;
+    Promise.all([
+      fetchJson(OPERATOR_URL + "api/status"),
+      fetchJson(OPERATOR_URL + "api/symbols"),
+    ]).then(function (rs) {
+      renderOpKpis(rs[0], rs[1]);
+    });
+    if (CRITIC_URL) {
+      Promise.all([
+        fetchJson(CRITIC_URL + "api/stats"),
+        fetchJson(CRITIC_URL + "api/findings?status=open&limit=20"),
+      ]).then(function (rs) {
+        renderCriticKpis(rs[0], rs[1]);
+      });
+    }
+    // Live pill is driven by refreshProcesses heartbeat (every 2s) since the
+    // /api/processes endpoint is always wired and reflects dashboard
+    // reachability rather than KPI fetch success.
+  }
+
+  // ── Process supervisor ───────────────────────────────────────────────
+  var PROC_LOG_OPEN = {}; // name -> bool
+  var PROC_LOG_EXPANDED = {}; // name -> bool
+
+  function fmtProcMeta(p) {
+    var bits = [];
+    if (p.pid != null) bits.push("pid <b>" + p.pid + "</b>");
+    if (p.servesPort != null) bits.push("port <b>" + p.servesPort + "</b>");
+    if (p.uptimeMs != null) bits.push("up <b>" + fmtMs(p.uptimeMs) + "</b>");
+    if (
+      p.lastExitCode != null &&
+      (p.status === "stopped" || p.status === "crashed")
+    ) {
+      bits.push("exit <b>" + p.lastExitCode + "</b>");
+    }
+    if (p.lastSignal) bits.push("sig <b>" + p.lastSignal + "</b>");
+    if (p.restartCount > 0) bits.push("restarts <b>" + p.restartCount + "</b>");
+    return bits.join(" \u00b7 ");
+  }
+
+  function classifyLog(line) {
+    if (line.indexOf("[supervisor]") === 0) return "lo-sup";
+    if (line.indexOf("[err]") === 0) return "lo-err";
+    return "lo-out";
+  }
+
+  var PROC_STATUS_LABEL = {
+    running: "Running",
+    stopped: "Stopped",
+    starting: "Starting",
+    stopping: "Stopping",
+    crashed: "Crashed",
+    idle: "Idle",
+  };
+  function procStatusLabel(s) {
+    return (
+      PROC_STATUS_LABEL[s] || (s ? s.charAt(0).toUpperCase() + s.slice(1) : "—")
+    );
+  }
+
+  function renderProcCard(snap) {
+    var grid = $("#proc-grid");
+    var meta = $("#proc-meta");
+    if (!grid) return;
+    if (!snap) {
+      grid.innerHTML =
+        '<div class="empty"><div class="ti">Supervisor offline (use scripts/run-live-dashboard.ts)</div></div>';
+      if (meta) meta.textContent = "Supervisor offline";
+      return;
+    }
+    if (meta) {
+      var running = snap.processes.filter(function (p) {
+        return p.status === "running";
+      }).length;
+      meta.innerHTML =
+        "<b>" + running + "</b> / " + snap.processes.length + " running";
+    }
+    var html = "";
+    snap.processes.forEach(function (p) {
+      var st = p.status;
+      var external = !!p.external;
+      // External processes were started outside the supervisor (e.g. via
+      // 'npm run worker:dev' in another terminal). We can detect them via
+      // port probe but we don't own them — lifecycle buttons are disabled.
+      var canStart = !external && (st === "stopped" || st === "crashed");
+      var canStop = !external && (st === "running" || st === "starting");
+      var canRestart =
+        !external && (st === "running" || st === "stopped" || st === "crashed");
+      var logsOpen = !!PROC_LOG_OPEN[p.name];
+      var logsExpanded = !!PROC_LOG_EXPANDED[p.name];
+      var tailN = logsExpanded ? 200 : 50;
+      var logHtml = "";
+      (p.logTail || []).slice(-tailN).forEach(function (l) {
+        logHtml +=
+          '<div class="' + classifyLog(l) + '">' + escHtml(l) + "</div>";
+      });
+      html +=
+        '<div class="proc ' +
+        st +
+        '" data-proc="' +
+        attr(p.name) +
+        '">' +
+        '<div class="pr-h">' +
+        '<span class="pn">' +
+        escHtml(p.label) +
+        "</span>" +
+        '<span class="pst ' +
+        st +
+        '"><i></i><span>' +
+        procStatusLabel(st) +
+        (external ? " \u00b7 external" : "") +
+        "</span></span>" +
+        "</div>" +
+        '<div class="pr-meta">' +
+        fmtProcMeta(p) +
+        "</div>" +
+        '<div class="pr-actions">' +
+        '<button data-proc-act="start" data-proc-name="' +
+        attr(p.name) +
+        '"' +
+        (canStart ? "" : " disabled") +
+        ">Start</button>" +
+        '<button class="danger" data-proc-act="stop" data-proc-name="' +
+        attr(p.name) +
+        '"' +
+        (canStop ? "" : " disabled") +
+        ">Stop</button>" +
+        '<button data-proc-act="restart" data-proc-name="' +
+        attr(p.name) +
+        '"' +
+        (canRestart ? "" : " disabled") +
+        ">Restart</button>" +
+        '<button data-proc-act="logs" data-proc-name="' +
+        attr(p.name) +
+        '">' +
+        (logsOpen ? "Hide logs" : "Logs") +
+        "</button>" +
+        '<button data-proc-act="expand" data-proc-name="' +
+        attr(p.name) +
+        '"' +
+        (logsOpen ? "" : " disabled") +
+        ">" +
+        (logsExpanded ? "Collapse" : "Expand") +
+        "</button>" +
+        '<button data-proc-act="popout" data-proc-name="' +
+        attr(p.name) +
+        '">Pop out</button>' +
+        "</div>" +
+        '<div class="pr-logs ' +
+        (logsOpen ? "on " : "") +
+        (logsExpanded ? "expanded" : "") +
+        '" data-proc-logs="' +
+        attr(p.name) +
+        '">' +
+        (logHtml || "(no output yet)") +
+        "</div>" +
+        "</div>";
+    });
+    grid.innerHTML = html;
+    bindProcActions();
+
+    // Mirror the per-process status into the rail nav badges.
+    snap.processes.forEach(function (p) {
+      var pst = document.querySelector('[data-proc-pst="' + p.name + '"]');
+      if (pst) {
+        pst.className = "pst " + p.status;
+        pst.innerHTML =
+          "<i></i><span>" +
+          p.status +
+          (p.external ? " \u00b7 ext" : "") +
+          "</span>";
+      }
+    });
+  }
+
+  function bindProcActions() {
+    $$("[data-proc-act]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var name = b.getAttribute("data-proc-name");
+        var act = b.getAttribute("data-proc-act");
+        if (act === "logs") {
+          PROC_LOG_OPEN[name] = !PROC_LOG_OPEN[name];
+          var box = document.querySelector('[data-proc-logs="' + name + '"]');
+          if (box) box.classList.toggle("on", !!PROC_LOG_OPEN[name]);
+          b.textContent = PROC_LOG_OPEN[name] ? "Hide logs" : "Logs";
+          // Toggle the sibling Expand button's enabled state.
+          var expBtn = document.querySelector(
+            '[data-proc-act="expand"][data-proc-name="' + name + '"]',
+          );
+          if (expBtn) {
+            if (PROC_LOG_OPEN[name]) expBtn.removeAttribute("disabled");
+            else expBtn.setAttribute("disabled", "disabled");
+          }
+          return;
+        }
+        if (act === "expand") {
+          PROC_LOG_EXPANDED[name] = !PROC_LOG_EXPANDED[name];
+          var box2 = document.querySelector('[data-proc-logs="' + name + '"]');
+          if (box2)
+            box2.classList.toggle("expanded", !!PROC_LOG_EXPANDED[name]);
+          b.textContent = PROC_LOG_EXPANDED[name] ? "Collapse" : "Expand";
+          // Trigger a refresh so the larger tail (200 lines) is fetched.
+          if (typeof refreshProcesses === "function") refreshProcesses();
+          return;
+        }
+        if (act === "popout") {
+          var w = window.open(
+            "",
+            "logs_" + name,
+            "width=1100,height=700,resizable=yes,scrollbars=yes",
+          );
+          if (!w) {
+            toast("Popup blocked", "err");
+            return;
+          }
+          w.document.write(
+            "<!doctype html><html><head><title>Logs \u2014 " +
+              name +
+              "</title><style>body{margin:0;background:#0b0d10;color:#cdd1d6;" +
+              "font:12px ui-monospace,Consolas,monospace;padding:10px;white-space:pre;}" +
+              ".lo-err{color:#ff6b6b}.lo-sup{color:#5fb7ff}</style></head>" +
+              '<body><div id="out">loading\u2026</div>' +
+              '<script>setInterval(function(){fetch("/api/processes/' +
+              name +
+              '/logs?tail=400").then(function(r){return r.json();}).then(function(j){' +
+              'var d=document.getElementById("out");if(!d)return;' +
+              'd.textContent=(j.logs||[]).join("\\n");' +
+              "window.scrollTo(0,document.body.scrollHeight);});},1500);<\/script>" +
+              "</body></html>",
+          );
+          w.document.close();
+          return;
+        }
+        if (act === "start" || act === "stop" || act === "restart") {
+          b.setAttribute("disabled", "disabled");
+          fetch("/api/processes/" + name + "/" + act, { method: "POST" })
+            .then(function (r) {
+              return r.json().then(function (j) {
+                return { ok: r.ok, j: j };
+              });
+            })
+            .then(function (res) {
+              if (!res.ok || res.j.error) {
+                toast(
+                  act + " " + name + " failed: " + (res.j.error || "?"),
+                  "err",
+                );
+              } else {
+                toast(
+                  act + " " + name + " \u00b7 " + (res.j.status || "done"),
+                  "ok",
+                );
+              }
+              return refreshProcesses();
+            })
+            .catch(function () {
+              toast("network error", "err");
+              return refreshProcesses();
+            });
+        }
+      });
+    });
+  }
+
+  function setLivePill(on, label) {
+    var live = $("#live");
+    var lbl = $("#live-label");
+    if (live) {
+      if (on) live.classList.add("on");
+      else live.classList.remove("on");
+    }
+    if (lbl) lbl.textContent = label;
+  }
+
+  function refreshProcesses() {
+    return fetch("/api/processes")
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (snap) {
+        renderProcCard(snap);
+        setLivePill(true, "Live");
+      })
+      .catch(function () {
+        renderProcCard(null);
+        setLivePill(false, "reconnecting…");
+      });
+  }
+
+  // ── Config tab ───────────────────────────────────────────────────────
+  var CFG_LOADED = false;
+  var CFG_PENDING = {}; // key -> dirty value (string)
+  var CFG_COLLAPSED = {}; // group -> bool
+  var CFG_SUBGROUPS = []; // SubgroupSpec[] from snapshot
+  var CFG_FIELDS_BY_KEY = {}; // key -> field (for dependsOn/test handlers)
+
+  function escHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+  function attr(s) {
+    return escHtml(s);
+  }
+
+  function originBadge(origin) {
+    if (origin === "env") return '<span class="ofbadge env">env</span>';
+    if (origin === "overlay")
+      return '<span class="ofbadge overlay">overlay</span>';
+    if (origin === "default")
+      return '<span class="ofbadge default">default</span>';
+    return '<span class="ofbadge unset">unset</span>';
+  }
+
+  function inputFor(field) {
+    var k = field.key;
+    var t = field.type;
+    var sens = field.sensitivity;
+    var disabled = sens === "readonly" ? " disabled" : "";
+    var inputId = "cf-in-" + k;
+    if (t === "select") {
+      var opts = (field.options || [])
+        .map(function (o) {
+          return '<option value="' + attr(o) + '">' + escHtml(o) + "</option>";
+        })
+        .join("");
+      var cur = field.origin === "unset" ? "" : field.value;
+      var html =
+        '<select id="' +
+        inputId +
+        '" data-cf="' +
+        attr(k) +
+        '"' +
+        disabled +
+        ">" +
+        opts +
+        "</select>";
+      // Wrap to allow setting selected via post-render JS in renderConfigGroups
+      return { html: html, current: cur };
+    }
+    if (t === "boolean") {
+      var cur2 = field.origin === "unset" ? "false" : field.value;
+      var html2 =
+        '<select id="' +
+        inputId +
+        '" data-cf="' +
+        attr(k) +
+        '"' +
+        disabled +
+        ">" +
+        '<option value="false">false</option><option value="true">true</option>' +
+        "</select>";
+      return { html: html2, current: cur2 };
+    }
+    if (t === "secret") {
+      var ph = field.hasValue ? "set: " + escHtml(field.value) : "(not set)";
+      var html3 =
+        '<div class="row2">' +
+        '<input id="' +
+        inputId +
+        '" data-cf="' +
+        attr(k) +
+        '" type="password" autocomplete="new-password" placeholder="' +
+        ph +
+        '"' +
+        disabled +
+        " />" +
+        '<button class="reveal" data-cf-reveal="' +
+        attr(k) +
+        '" type="button">show</button>' +
+        "</div>";
+      return { html: html3, current: "" };
+    }
+    var cur3 = field.origin === "unset" ? "" : field.value;
+    var typeAttr = t === "number" ? "number" : "text";
+    var valAttr =
+      cur3 !== "" && cur3 != null ? ' value="' + attr(cur3) + '"' : "";
+    var html4 =
+      '<input id="' +
+      inputId +
+      '" data-cf="' +
+      attr(k) +
+      '"' +
+      valAttr +
+      ' type="' +
+      typeAttr +
+      '" placeholder="' +
+      attr(field.default || "") +
+      '"' +
+      disabled +
+      " />";
+    return { html: html4, current: cur3 };
+  }
+
+  function rowHtml(field) {
+    var inp = inputFor(field);
+    var flags = "";
+    if (field.required)
+      flags += '<span class="ofbadge required">required</span>';
+    if (field.sensitivity === "secret")
+      flags += '<span class="ofbadge secret">secret</span>';
+    if (field.sensitivity === "readonly")
+      flags += '<span class="ofbadge readonly">readonly</span>';
+    var dep = "";
+    if (field.dependsOn && field.dependsOn.key) {
+      dep =
+        ' data-cf-depends-key="' +
+        attr(field.dependsOn.key) +
+        '" data-cf-depends-equals="' +
+        attr((field.dependsOn.equals || []).join("|")) +
+        '"';
+    }
+    if (field.dependsOnAny && field.dependsOnAny.length) {
+      // Encode as "key1=v1,v2;key2=v3" — row visible if ANY clause matches.
+      var anyEnc = field.dependsOnAny
+        .map(function (c) {
+          return c.key + "=" + (c.equals || []).join(",");
+        })
+        .join(";");
+      dep += ' data-cf-depends-any="' + attr(anyEnc) + '"';
+    }
+    var hint =
+      field.sensitivity === "secret"
+        ? field.hasValue
+          ? '<span class="hint">stored: ' +
+            escHtml(field.value) +
+            " \u00b7 " +
+            originBadge(field.origin) +
+            "</span>"
+          : '<span class="hint">' + originBadge(field.origin) + "</span>"
+        : '<span class="hint">' +
+          originBadge(field.origin) +
+          (field.default != null
+            ? " \u00b7 default <code>" + escHtml(field.default) + "</code>"
+            : "") +
+          "</span>";
+    var saveBtn =
+      field.sensitivity === "readonly"
+        ? "<button disabled>locked</button>"
+        : '<button class="save" data-cf-save="' +
+          attr(field.key) +
+          '" disabled>save</button>';
+    var clearBtn =
+      field.sensitivity === "readonly"
+        ? ""
+        : '<button data-cf-clear="' + attr(field.key) + '">clear</button>';
+    var histBtn =
+      '<button class="histbtn" data-cf-hist="' +
+      attr(field.key) +
+      '" title="Show change history">history</button>';
+    return (
+      '<div class="cfgrow" data-cf-row="' +
+      attr(field.key) +
+      '"' +
+      dep +
+      ">" +
+      '<div class="cflbl">' +
+      '<span class="ll">' +
+      escHtml(field.label) +
+      " " +
+      flags +
+      "</span>" +
+      '<span class="lk">' +
+      escHtml(field.key) +
+      "</span>" +
+      '<span class="ld">' +
+      escHtml(field.description) +
+      "</span>" +
+      '<span class="lf">' +
+      escHtml(field.source) +
+      "</span>" +
+      "</div>" +
+      '<div class="cfval" data-cf-val="' +
+      attr(field.key) +
+      '">' +
+      inp.html +
+      hint +
+      "</div>" +
+      '<div class="cfact">' +
+      saveBtn +
+      clearBtn +
+      histBtn +
+      "</div>" +
+      "</div>"
+    );
+  }
+
+  // Fields rendered by the dedicated keys table inside Data Providers; skip
+  // their default single-value rows to avoid duplicate UI.
+  var CFG_HIDDEN_FIELDS = { TWELVEDATA_API_KEY: 1 };
+
+  function visibleFields(g) {
+    return g.fields.filter(function (f) {
+      return !CFG_HIDDEN_FIELDS[f.key];
+    });
+  }
+
+  function getSubgroupSpec(id) {
+    for (var i = 0; i < CFG_SUBGROUPS.length; i++) {
+      if (CFG_SUBGROUPS[i].subgroup === id) return CFG_SUBGROUPS[i];
+    }
+    return null;
+  }
+
+  function subgroupCardHtml(spec, fields) {
+    var rows = fields.map(rowHtml).join("");
+    var test = "";
+    var sid = spec ? spec.subgroup : "";
+    if (spec && spec.testAction) {
+      test =
+        '<button class="cfg-test-btn" data-cf-test="' +
+        attr(sid) +
+        '" type="button">Test Connection</button>' +
+        '<span class="cfg-test-result" data-cf-test-result="' +
+        attr(sid) +
+        '"></span>';
+    }
+    var title = spec ? spec.label : "";
+    var desc = spec && spec.description ? spec.description : "";
+    return (
+      '<div class="cfg-subcard" data-cf-subcard="' +
+      attr(sid) +
+      '">' +
+      '<div class="cfg-subhd">' +
+      '<span class="cfg-subtitle">' +
+      escHtml(title) +
+      "</span>" +
+      (desc ? '<span class="cfg-subdesc">' + escHtml(desc) + "</span>" : "") +
+      '<span class="cfg-subactions">' +
+      test +
+      "</span>" +
+      "</div>" +
+      '<div class="cfg-subbody">' +
+      rows +
+      "</div>" +
+      "</div>"
+    );
+  }
+
+  function groupHtml(g) {
+    var collapsed = CFG_COLLAPSED[g.group] ? " collapsed" : "";
+    var fields = visibleFields(g);
+    // Partition into ungrouped + by subgroup, preserving original order.
+    var ungrouped = [];
+    var subgroupOrder = [];
+    var bySubgroup = {};
+    fields.forEach(function (f) {
+      if (f.subgroup) {
+        if (!bySubgroup[f.subgroup]) {
+          bySubgroup[f.subgroup] = [];
+          subgroupOrder.push(f.subgroup);
+        }
+        bySubgroup[f.subgroup].push(f);
+      } else {
+        ungrouped.push(f);
+      }
+    });
+    var body = ungrouped.map(rowHtml).join("");
+    subgroupOrder.forEach(function (id) {
+      body += subgroupCardHtml(getSubgroupSpec(id), bySubgroup[id]);
+    });
+    return (
+      '<div class="cfggroup' +
+      collapsed +
+      '" data-cf-grp="' +
+      attr(g.group) +
+      '">' +
+      '<div class="ghd" data-cf-toggle="' +
+      attr(g.group) +
+      '">' +
+      '<span class="gchev">\u25be</span>' +
+      '<span class="gtitle">' +
+      escHtml(g.group) +
+      "</span>" +
+      '<span class="gcount">' +
+      fields.length +
+      " fields</span>" +
+      "</div>" +
+      '<div class="gbody">' +
+      body +
+      "</div>" +
+      "</div>"
+    );
+  }
+
+  function setHint(key, kind, msg) {
+    var box = document.querySelector('[data-cf-val="' + key + '"]');
+    if (!box) return;
+    var h = box.querySelector(".hint");
+    if (!h) return;
+    h.className = "hint " + (kind || "");
+    h.textContent = msg;
+  }
+
+  function applySnapshot(snap) {
+    var groupsBox = $("#cfg-groups");
+    if (!groupsBox) return;
+    // Cache subgroup specs + per-key field metadata for handlers.
+    CFG_SUBGROUPS = Array.isArray(snap.subgroups) ? snap.subgroups : [];
+    CFG_FIELDS_BY_KEY = {};
+    snap.groups.forEach(function (g) {
+      g.fields.forEach(function (f) {
+        CFG_FIELDS_BY_KEY[f.key] = f;
+      });
+    });
+    // Detach the TwelveData keys card before nuking innerHTML so we don't
+    // destroy it (we relocated it into Data Providers on a prior render).
+    var tdkGroup = document.getElementById("tdk-group");
+    var cfgWrap = document.getElementById("cfg-wrap");
+    if (tdkGroup && tdkGroup.parentNode) {
+      tdkGroup.parentNode.removeChild(tdkGroup);
+    }
+    var html = "";
+    snap.groups.forEach(function (g) {
+      html += groupHtml(g);
+    });
+    groupsBox.innerHTML = html;
+
+    // Relocate the TwelveData keys manager inside the Data Providers group so
+    // it visually replaces the legacy single TWELVEDATA_API_KEY row. Fall
+    // back to the original Config wrap location if Data Providers is missing.
+    var dpBody = document.querySelector(
+      '[data-cf-grp="Data Providers"] > .gbody',
+    );
+    if (tdkGroup) {
+      if (dpBody) {
+        tdkGroup.classList.add("nested");
+        dpBody.insertBefore(tdkGroup, dpBody.firstChild);
+      } else if (cfgWrap) {
+        tdkGroup.classList.remove("nested");
+        cfgWrap.insertBefore(tdkGroup, groupsBox);
+      }
+    }
+
+    // Set initial values for inputs and bind handlers. Selects/booleans
+    // need value set programmatically because options are emitted without a
+    // selected attribute. Text/number inputs are also re-set here as a
+    // safety net (the value attribute in HTML covers fresh renders, but if
+    // the user had a pending edit on another field while saving this one,
+    // CFG_PENDING wins so their unsaved edit isn't visually clobbered).
+    snap.groups.forEach(function (g) {
+      g.fields.forEach(function (f) {
+        var inp = document.querySelector('[data-cf="' + f.key + '"]');
+        if (!inp) return;
+        var pending = CFG_PENDING[f.key];
+        if (f.type === "select" || f.type === "boolean") {
+          var cur =
+            pending !== undefined
+              ? pending
+              : f.origin === "unset"
+                ? f.type === "boolean"
+                  ? "false"
+                  : ""
+                : f.value;
+          if (cur != null) inp.value = cur;
+        } else if (f.type === "text" || f.type === "number") {
+          var curT =
+            pending !== undefined
+              ? pending
+              : f.origin === "unset"
+                ? ""
+                : f.value;
+          if (curT != null) inp.value = curT;
+        } else if (f.type === "secret" && pending !== undefined) {
+          inp.value = pending;
+        }
+        inp.addEventListener("input", onCfInput);
+        inp.addEventListener("change", onCfInput);
+      });
+    });
+
+    $$("[data-cf-save]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        saveField(b.getAttribute("data-cf-save"));
+      });
+    });
+    $$("[data-cf-clear]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        clearField(b.getAttribute("data-cf-clear"));
+      });
+    });
+    $$("[data-cf-reveal]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var k = b.getAttribute("data-cf-reveal");
+        var inp = document.querySelector('[data-cf="' + k + '"]');
+        if (!inp) return;
+        if (inp.type === "password") {
+          inp.type = "text";
+          b.textContent = "hide";
+        } else {
+          inp.type = "password";
+          b.textContent = "show";
+        }
+      });
+    });
+    $$("[data-cf-toggle]").forEach(function (h) {
+      h.addEventListener("click", function () {
+        var g = h.getAttribute("data-cf-toggle");
+        CFG_COLLAPSED[g] = !CFG_COLLAPSED[g];
+        var box = document.querySelector('[data-cf-grp="' + g + '"]');
+        if (box) box.classList.toggle("collapsed", !!CFG_COLLAPSED[g]);
+      });
+    });
+    $$("[data-cf-test]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        runLlmTest(b.getAttribute("data-cf-test"));
+      });
+    });
+    applyDependsVisibility();
+
+    var meta = $("#cfg-meta");
+    if (meta) {
+      var total = 0;
+      snap.groups.forEach(function (g) {
+        total += visibleFields(g).length;
+      });
+      meta.innerHTML =
+        "<b>" +
+        total +
+        "</b> fields \u00b7 <b>" +
+        snap.groups.length +
+        "</b> groups \u00b7 overlay <b>" +
+        snap.overlayKeys.length +
+        "</b> keys";
+    }
+    var op = $("#cfg-overlay-path");
+    if (op) op.textContent = snap.overlayPath;
+    var badge = $("#cf-badge");
+    if (badge) badge.textContent = String(snap.overlayKeys.length);
+  }
+
+  function onCfInput(e) {
+    var inp = e.target;
+    var k = inp.getAttribute("data-cf");
+    if (!k) return;
+    CFG_PENDING[k] = inp.value;
+    var btn = document.querySelector('[data-cf-save="' + k + '"]');
+    if (btn) btn.removeAttribute("disabled");
+    setHint(k, "dirty", "unsaved \u00b7 click save");
+    // Re-run dependsOn visibility in case this key gates other rows.
+    applyDependsVisibility();
+  }
+
+  function currentInputValue(key) {
+    if (CFG_PENDING[key] !== undefined) return CFG_PENDING[key];
+    var inp = document.querySelector('[data-cf="' + key + '"]');
+    if (inp) return inp.value || "";
+    var f = CFG_FIELDS_BY_KEY[key];
+    if (!f) return "";
+    return f.origin === "unset" ? "" : f.value || "";
+  }
+
+  function applyDependsVisibility() {
+    // Union of rows that have either dependsOn or dependsOnAny.
+    var seen = {};
+    var rows = [];
+    function add(list) {
+      for (var i = 0; i < list.length; i++) {
+        var id = list[i].getAttribute("data-cf-row");
+        if (id && !seen[id]) {
+          seen[id] = 1;
+          rows.push(list[i]);
+        }
+      }
+    }
+    add(document.querySelectorAll("[data-cf-depends-key]"));
+    add(document.querySelectorAll("[data-cf-depends-any]"));
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var match = false;
+      var depKey = row.getAttribute("data-cf-depends-key");
+      if (depKey) {
+        var equalsRaw = row.getAttribute("data-cf-depends-equals") || "";
+        var equals = equalsRaw ? equalsRaw.split("|") : [];
+        if (equals.indexOf(currentInputValue(depKey)) !== -1) match = true;
+      }
+      if (!match) {
+        var anyEnc = row.getAttribute("data-cf-depends-any");
+        if (anyEnc) {
+          var clauses = anyEnc.split(";");
+          for (var j = 0; j < clauses.length; j++) {
+            var eq = clauses[j].indexOf("=");
+            if (eq < 0) continue;
+            var k = clauses[j].slice(0, eq);
+            var vs = clauses[j].slice(eq + 1).split(",");
+            if (vs.indexOf(currentInputValue(k)) !== -1) {
+              match = true;
+              break;
+            }
+          }
+        }
+      }
+      // If row had ONLY dependsOnAny (no dependsOn), default visibility
+      // already handled above; rows lacking both are not in the list.
+      row.style.display = match ? "" : "none";
+    }
+  }
+
+  function setTestResult(id, kind, msg) {
+    var el = document.querySelector('[data-cf-test-result="' + id + '"]');
+    if (!el) return;
+    el.className = "cfg-test-result " + (kind || "");
+    el.textContent = msg || "";
+  }
+
+  function runLlmTest(subgroupId) {
+    var spec = getSubgroupSpec(subgroupId);
+    if (!spec || !spec.testAction) return;
+    var act = spec.testAction;
+    var payload = {};
+    if (act.staticFields) {
+      for (var sk in act.staticFields) {
+        if (Object.prototype.hasOwnProperty.call(act.staticFields, sk)) {
+          payload[sk] = act.staticFields[sk];
+        }
+      }
+    }
+    if (act.fieldMap) {
+      for (var pkey in act.fieldMap) {
+        if (!Object.prototype.hasOwnProperty.call(act.fieldMap, pkey)) continue;
+        var srcKey = act.fieldMap[pkey];
+        var v = currentInputValue(srcKey);
+        if (v !== "") payload[pkey] = v;
+      }
+    }
+    var btn = document.querySelector('[data-cf-test="' + subgroupId + '"]');
+    if (btn) btn.setAttribute("disabled", "disabled");
+    setTestResult(subgroupId, "pending", "testing\u2026");
+    fetch(act.url || "/api/llm/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, status: r.status, j: j };
+        });
+      })
+      .then(function (res) {
+        if (btn) btn.removeAttribute("disabled");
+        if (res.status === 429) {
+          var sec = Math.ceil((res.j.retryAfterMs || 0) / 1000);
+          setTestResult(
+            subgroupId,
+            "err",
+            "rate limited \u00b7 retry in " + sec + "s",
+          );
+          return;
+        }
+        if (!res.ok || res.j.ok === false) {
+          var code = res.j.errorCode ? " (" + res.j.errorCode + ")" : "";
+          setTestResult(
+            subgroupId,
+            "err",
+            "fail" +
+              code +
+              " \u00b7 " +
+              (res.j.errorMessage || res.j.error || "unknown"),
+          );
+          return;
+        }
+        var ms =
+          res.j.latencyMs != null ? " \u00b7 " + res.j.latencyMs + "ms" : "";
+        var sample = res.j.sample
+          ? " \u00b7 \u201c" + res.j.sample + "\u201d"
+          : "";
+        setTestResult(subgroupId, "ok", "ok" + ms + sample);
+      })
+      .catch(function () {
+        if (btn) btn.removeAttribute("disabled");
+        setTestResult(subgroupId, "err", "network error");
+      });
+  }
+
+  function saveField(key) {
+    var inp = document.querySelector('[data-cf="' + key + '"]');
+    if (!inp) return;
+    var val = inp.value;
+    setHint(key, "", "saving\u2026");
+    fetch("/api/config/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: key, value: val }),
+    })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, j: j };
+        });
+      })
+      .then(function (res) {
+        var btn = document.querySelector('[data-cf-save="' + key + '"]');
+        if (!res.ok || res.j.ok === false) {
+          setHint(key, "err", "error: " + (res.j.error || "save_failed"));
+          toast("save failed: " + key, "err");
+          return;
+        }
+        delete CFG_PENDING[key];
+        if (btn) btn.setAttribute("disabled", "disabled");
+        var restart = res.j.restartRequired ? " \u00b7 restart required" : "";
+        setHint(key, "ok", "Saved \u00b7 origin " + res.j.origin + restart);
+        toast("Saved " + key, "ok");
+        if (res.j.restartRequired) {
+          showApplyNowBanner();
+        }
+        if (key === "TWELVEDATA_API_KEY" || res.j.origin === "overlay") {
+          // Refresh the badge count after a short delay
+          setTimeout(loadConfig, 250);
+        }
+      })
+      .catch(function (e) {
+        setHint(key, "err", "network error");
+        toast("network error", "err");
+      });
+  }
+
+  function clearField(key) {
+    var inp = document.querySelector('[data-cf="' + key + '"]');
+    if (inp) inp.value = "";
+    saveField(key);
+  }
+
+  function showApplyNowBanner() {
+    var existing = document.getElementById("cfg-apply-banner");
+    if (existing) return;
+    var anchor =
+      document.getElementById("cfg-overlay-path") ||
+      document.querySelector(".cfg-restart-note") ||
+      document.getElementById("cfg-groups");
+    if (!anchor) return;
+    var bar = document.createElement("div");
+    bar.id = "cfg-apply-banner";
+    bar.style.cssText =
+      "margin:8px 0;padding:10px 12px;border:1px solid #f6c343;background:#fff8e1;color:#5d4708;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;";
+    bar.innerHTML =
+      "<span><b>Restart required</b> to apply your changes to the worker / critic.</span>" +
+      '<span><button id="cfg-apply-now" style="padding:6px 14px;background:#1f6feb;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:600;">Apply now</button>' +
+      ' <button id="cfg-apply-dismiss" style="padding:6px 10px;background:transparent;border:1px solid #c8b06a;border-radius:4px;cursor:pointer;color:#5d4708;">Dismiss</button></span>';
+    var parent = anchor.closest(".cfg-restart-note") || anchor.parentNode;
+    if (!parent) return;
+    parent.appendChild(bar);
+    document
+      .getElementById("cfg-apply-dismiss")
+      .addEventListener("click", function () {
+        bar.remove();
+      });
+    document
+      .getElementById("cfg-apply-now")
+      .addEventListener("click", function () {
+        applyNow(bar);
+      });
+  }
+
+  function applyNow(bar) {
+    var btn = document.getElementById("cfg-apply-now");
+    if (btn) {
+      btn.setAttribute("disabled", "disabled");
+      btn.textContent = "Restarting\u2026";
+    }
+    fetch("/api/processes/restart-affected", { method: "POST" })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, j: j };
+        });
+      })
+      .then(function (res) {
+        if (!res.ok || res.j.ok === false) {
+          if (btn) {
+            btn.removeAttribute("disabled");
+            btn.textContent = "Apply now";
+          }
+          var msg = "restart failed";
+          if (res.j && Array.isArray(res.j.results)) {
+            var failed = res.j.results.filter(function (r) {
+              return !r.ok;
+            });
+            if (failed.length)
+              msg +=
+                ": " +
+                failed
+                  .map(function (f) {
+                    return f.name + " (" + (f.error || "?") + ")";
+                  })
+                  .join(", ");
+          }
+          toast(msg, "err");
+          return;
+        }
+        toast("Worker + critic restarted", "ok");
+        if (bar) bar.remove();
+        // Give children a beat to bind their ports, then refresh.
+        setTimeout(function () {
+          if (typeof loadConfig === "function") loadConfig();
+        }, 1500);
+      })
+      .catch(function () {
+        if (btn) {
+          btn.removeAttribute("disabled");
+          btn.textContent = "Apply now";
+        }
+        toast("network error", "err");
+      });
+  }
+
+  function loadConfig() {
+    fetch("/api/config/all", { mode: "cors" })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (snap) {
+        if (!snap) {
+          var box = $("#cfg-groups");
+          if (box)
+            box.innerHTML =
+              '<div class="empty"><div class="ti">Failed to load config</div></div>';
+          return;
+        }
+        CFG_LOADED = true;
+        applySnapshot(snap);
+      });
+    loadTdKeys();
+    loadAuditLog();
+  }
+
+  // ── Config audit log ────────────────────────────────────────────────
+  function fmtAuditTs(iso) {
+    if (!iso) return "—";
+    var t = Date.parse(iso);
+    if (isNaN(t)) return "—";
+    var d = new Date(t);
+    var pad = function (n) {
+      return n < 10 ? "0" + n : "" + n;
+    };
+    return (
+      d.getFullYear() +
+      "-" +
+      pad(d.getMonth() + 1) +
+      "-" +
+      pad(d.getDate()) +
+      " " +
+      pad(d.getHours()) +
+      ":" +
+      pad(d.getMinutes()) +
+      ":" +
+      pad(d.getSeconds())
+    );
+  }
+
+  function truncVal(v, max) {
+    if (v == null) return "";
+    var s = String(v);
+    if (s.length <= max) return s;
+    return s.slice(0, max) + "…";
+  }
+
+  function renderAuditRows(entries) {
+    if (!entries || !entries.length) {
+      return '<div class="empty"><div class="ti">No changes recorded yet</div></div>';
+    }
+    var html = "";
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      var kind = e.changeKind || "update";
+      var diff = "";
+      if (kind === "create") {
+        diff =
+          '<span class="nv">' + escHtml(truncVal(e.newValue, 80)) + "</span>";
+      } else if (kind === "delete") {
+        diff =
+          '<span class="ov">' +
+          escHtml(truncVal(e.oldValue, 80)) +
+          "</span>" +
+          '<span class="arrow">→</span><span class="nv">(deleted)</span>';
+      } else {
+        diff =
+          '<span class="ov">' +
+          escHtml(truncVal(e.oldValue, 60)) +
+          "</span>" +
+          '<span class="arrow">→</span><span class="nv">' +
+          escHtml(truncVal(e.newValue, 60)) +
+          "</span>";
+      }
+      html +=
+        '<div class="cfg-aud-row">' +
+        '<span class="cfg-aud-kind ' +
+        kind +
+        '">' +
+        kind +
+        "</span>" +
+        '<span class="ak" title="' +
+        attr(e.key) +
+        '">' +
+        escHtml(e.key) +
+        "</span>" +
+        '<span class="ad kind-' +
+        kind +
+        '">' +
+        diff +
+        "</span>" +
+        '<span class="aa" title="' +
+        attr(e.actor || "") +
+        '">' +
+        escHtml(e.actor || "—") +
+        "</span>" +
+        '<span class="at">' +
+        escHtml(fmtAuditTs(e.ts)) +
+        "</span>" +
+        "</div>";
+    }
+    return html;
+  }
+
+  function loadAuditLog() {
+    var listBox = $("#cfg-aud-list");
+    var meta = $("#cfg-aud-meta");
+    var count = $("#cfg-aud-count");
+    if (!listBox) return;
+    var filter = (
+      ($("#cfg-aud-filter") && $("#cfg-aud-filter").value) ||
+      ""
+    ).trim();
+    var limitSel = $("#cfg-aud-limit");
+    var limit = limitSel ? parseInt(limitSel.value, 10) || 100 : 100;
+    var url = "/api/config/audit?limit=" + limit;
+    if (filter) url += "&key=" + encodeURIComponent(filter);
+    if (meta) meta.textContent = "loading…";
+    fetch(url, { mode: "cors" })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        if (!data || !data.entries) {
+          listBox.innerHTML =
+            '<div class="empty"><div class="ti">Failed to load audit log</div></div>';
+          if (meta) meta.textContent = "error";
+          if (count) count.textContent = "— entries";
+          return;
+        }
+        listBox.innerHTML = renderAuditRows(data.entries);
+        if (meta)
+          meta.textContent =
+            "fetched at " + fmtAuditTs(new Date().toISOString());
+        if (count)
+          count.textContent =
+            data.entries.length +
+            " " +
+            (data.entries.length === 1 ? "entry" : "entries");
+      })
+      .catch(function () {
+        listBox.innerHTML =
+          '<div class="empty"><div class="ti">Network error loading audit log</div></div>';
+        if (meta) meta.textContent = "error";
+      });
+  }
+
+  function openHistoryModal(key) {
+    var modal = $("#cfg-hist-modal");
+    var keyEl = $("#cfg-hist-key");
+    var body = $("#cfg-hist-body");
+    if (!modal || !body) return;
+    if (keyEl) keyEl.textContent = key;
+    body.innerHTML = '<div class="empty"><div class="ti">Loading…</div></div>';
+    modal.classList.add("on");
+    fetch("/api/config/audit?limit=200&key=" + encodeURIComponent(key), {
+      mode: "cors",
+    })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        if (!data || !data.entries) {
+          body.innerHTML =
+            '<div class="empty"><div class="ti">Failed to load history</div></div>';
+          return;
+        }
+        if (!data.entries.length) {
+          body.innerHTML =
+            '<div class="empty"><div class="ti">No history for ' +
+            escHtml(key) +
+            "</div></div>";
+          return;
+        }
+        body.innerHTML =
+          '<div class="cfg-aud-list">' +
+          renderAuditRows(data.entries) +
+          "</div>";
+      })
+      .catch(function () {
+        body.innerHTML =
+          '<div class="empty"><div class="ti">Network error</div></div>';
+      });
+  }
+
+  // Wire audit toolbar + modal once. Idempotent guard.
+  if (!window.__CFG_AUDIT_WIRED) {
+    window.__CFG_AUDIT_WIRED = true;
+    document.addEventListener("click", function (ev) {
+      var t = ev.target;
+      if (!t) return;
+      var hist = t.closest && t.closest("[data-cf-hist]");
+      if (hist) {
+        ev.preventDefault();
+        openHistoryModal(hist.getAttribute("data-cf-hist"));
+        return;
+      }
+      if (t.id === "cfg-aud-refresh") {
+        ev.preventDefault();
+        loadAuditLog();
+        return;
+      }
+      if (t.id === "cfg-hist-close" || t.id === "cfg-hist-modal") {
+        var m = $("#cfg-hist-modal");
+        if (m) m.classList.remove("on");
+        return;
+      }
+      var hd = t.closest && t.closest("[data-cfg-aud-collapse]");
+      if (hd) {
+        var grp = hd.parentNode;
+        if (grp && grp.classList) grp.classList.toggle("collapsed");
+        return;
+      }
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") {
+        var m = $("#cfg-hist-modal");
+        if (m) m.classList.remove("on");
+      }
+    });
+    document.addEventListener("input", function (ev) {
+      if (ev.target && ev.target.id === "cfg-aud-filter") {
+        if (window.__CFG_AUDIT_FILTER_T)
+          clearTimeout(window.__CFG_AUDIT_FILTER_T);
+        window.__CFG_AUDIT_FILTER_T = setTimeout(loadAuditLog, 250);
+      }
+    });
+    document.addEventListener("change", function (ev) {
+      if (ev.target && ev.target.id === "cfg-aud-limit") loadAuditLog();
+    });
+  }
+
+  // ── TwelveData API keys (Config tab) ─────────────────────────────────
+  var TDK = {
+    rows: [],
+    summary: null,
+    perKey: {},
+    polling: null,
+    formOpen: false,
+  };
+
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return {
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      }[c];
+    });
+  }
+
+  function tdkFmtNum(n) {
+    if (n == null || isNaN(n)) return "0";
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function loadTdKeys() {
+    fetch("/api/td-keys")
+      .then(function (r) {
+        return r.ok ? r.json() : [];
+      })
+      .then(function (rows) {
+        TDK.rows = Array.isArray(rows) ? rows : [];
+        try {
+          renderTdKeys();
+        } catch (e) {
+          console.error("renderTdKeys failed", e);
+        }
+        // Fan out per-key 24h usage so the table can show real consumption
+        // even after a worker restart (in-process counters reset on boot).
+        TDK.rows.forEach(function (row) {
+          fetch("/api/td-keys/usage/summary?windowHours=24&id=" + row.id)
+            .then(function (resp) {
+              return resp.ok ? resp.json() : null;
+            })
+            .then(function (s) {
+              if (!s) return;
+              TDK.perKey[row.id] = s;
+              try {
+                renderTdKeys();
+              } catch (e) {
+                console.error("renderTdKeys failed", e);
+              }
+            })
+            .catch(function () {});
+        });
+      })
+      .catch(function () {
+        var box = $("#tdk-list");
+        if (box)
+          box.innerHTML =
+            '<div class="tdk-empty">' +
+            "<b>Operator unreachable.</b> Start the worker to manage API keys." +
+            "</div>";
+      });
+    fetch("/api/td-keys/usage/summary?windowHours=24")
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (s) {
+        TDK.summary = s;
+        var meta = $("#tdk-summary");
+        if (meta && s) {
+          meta.textContent =
+            "24h \u00b7 " +
+            tdkFmtNum(s.requests || 0) +
+            " req \u00b7 " +
+            tdkFmtNum(s.creditsUsed || 0) +
+            " credits \u00b7 " +
+            tdkFmtNum(s.rateLimited || 0) +
+            " 429s";
+        }
+      })
+      .catch(function () {});
+  }
+
+  function renderTdKeys() {
+    var box = $("#tdk-list");
+    var count = $("#tdk-count");
+    if (count)
+      count.textContent =
+        TDK.rows.length + " " + (TDK.rows.length === 1 ? "key" : "keys");
+    if (!box) return;
+    if (!TDK.rows.length) {
+      box.innerHTML =
+        '<div class="tdk-empty">' +
+        "<div>No keys configured.</div>" +
+        '<div style="margin-top:4px">Click <b>+ add key</b> to add your first TwelveData key.</div>' +
+        "</div>";
+      return;
+    }
+    var html =
+      '<table class="tdk-table"><thead><tr>' +
+      "<th>Label</th>" +
+      "<th>Key</th>" +
+      "<th>Enabled</th>" +
+      '<th class="num">Rate / min</th>' +
+      "<th>Available</th>" +
+      '<th class="num">24h req / credits</th>' +
+      "<th>Status</th>" +
+      '<th class="num">Actions</th>' +
+      "</tr></thead><tbody>";
+    var now = Date.now();
+    for (var i = 0; i < TDK.rows.length; i++) {
+      var r = TDK.rows[i];
+      var st = r.status || {};
+      var pct =
+        st.capacity > 0
+          ? Math.max(
+              0,
+              Math.min(100, Math.round((st.available / st.capacity) * 100)),
+            )
+          : 0;
+      var tone = pct > 60 ? "ok" : pct > 25 ? "med" : "crit";
+      var avail =
+        st.capacity != null ? st.available + " / " + st.capacity : "\u2014";
+      var statusBadge;
+      if (!r.enabled)
+        statusBadge = '<span class="vbadge muted">Disabled</span>';
+      else if (st.coolUntil && st.coolUntil > now) {
+        var s = Math.max(0, Math.ceil((st.coolUntil - now) / 1000));
+        statusBadge = '<span class="vbadge crit">cooling ' + s + "s</span>";
+      } else if (st.lastErrorMsg)
+        statusBadge =
+          '<span class="vbadge warn" title="' +
+          escHtml(st.lastErrorMsg) +
+          '">last err</span>';
+      else statusBadge = '<span class="vbadge ok">ready</span>';
+      var toggleCls = "tdk-toggle" + (r.enabled ? " on" : "");
+      html +=
+        '<tr data-id="' +
+        r.id +
+        '">' +
+        '<td><span class="lbl">' +
+        escHtml(r.label) +
+        "</span></td>" +
+        '<td class="mono">' +
+        escHtml(r.apiKeyHint) +
+        "</td>" +
+        "<td>" +
+        '<span class="' +
+        toggleCls +
+        '" data-tdk-toggle="' +
+        r.id +
+        '" data-en="' +
+        (r.enabled ? "1" : "0") +
+        '" role="button" tabindex="0">' +
+        '<span class="pip"></span>' +
+        (r.enabled ? "on" : "off") +
+        "</span>" +
+        "</td>" +
+        '<td class="num">' +
+        r.ratePerMin +
+        "</td>" +
+        '<td><div class="tdk-bar">' +
+        '<div class="track"><div class="fill ' +
+        tone +
+        '" style="width:' +
+        pct +
+        '%"></div></div>' +
+        '<span class="nv">' +
+        escHtml(avail) +
+        "</span>" +
+        "</div></td>" +
+        '<td class="num mono">' +
+        (function () {
+          var pk = TDK.perKey[r.id];
+          if (!pk) return '<span class="muted">\u2014</span>';
+          return (
+            tdkFmtNum(pk.requests || 0) +
+            " / " +
+            tdkFmtNum(pk.creditsUsed || 0) +
+            (pk.rateLimited
+              ? ' <span class="vbadge crit">' + pk.rateLimited + " 429</span>"
+              : "")
+          );
+        })() +
+        "</td>" +
+        "<td>" +
+        statusBadge +
+        "</td>" +
+        '<td class="num"><div class="tdk-actions">' +
+        '<button class="tdk-btn" data-tdk-test="' +
+        r.id +
+        '">test</button>' +
+        '<button class="tdk-btn danger" data-tdk-del="' +
+        r.id +
+        '" title="delete">\u2715</button>' +
+        "</div></td>" +
+        "</tr>";
+    }
+    html += "</tbody></table>";
+    box.innerHTML = html;
+    bindTdKeyRowActions();
+  }
+
+  function bindTdKeyRowActions() {
+    $$("[data-tdk-toggle]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = parseInt(el.getAttribute("data-tdk-toggle"), 10);
+        var en = el.getAttribute("data-en") === "1";
+        toggleTdKey(id, !en);
+      });
+    });
+    $$("[data-tdk-test]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        testTdKey(parseInt(el.getAttribute("data-tdk-test"), 10));
+      });
+    });
+    $$("[data-tdk-del]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = parseInt(el.getAttribute("data-tdk-del"), 10);
+        if (!confirm("Delete this API key?")) return;
+        deleteTdKey(id);
+      });
+    });
+  }
+
+  function toggleTdKey(id, enabled) {
+    fetch("/api/td-keys/" + id, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: enabled }),
+    })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, body: j };
+        });
+      })
+      .then(function (out) {
+        if (!out.ok) {
+          toast(
+            "toggle failed: " +
+              (out.body && out.body.error ? out.body.error : "http error"),
+            "err",
+          );
+          return;
+        }
+        toast("Key " + (enabled ? "enabled" : "disabled"), "ok");
+        loadTdKeys();
+      })
+      .catch(function () {
+        toast("network error", "err");
+      });
+  }
+
+  function testTdKey(id) {
+    toast("testing key\u2026");
+    fetch("/api/td-keys/" + id + "/test", { method: "POST" })
+      .then(function (r) {
+        return r.json();
+      })
+      .then(function (j) {
+        if (j && j.ok) {
+          var msg = "OK";
+          if (j.plan) msg += " \u00b7 " + j.plan;
+          if (typeof j.creditsUsed === "number")
+            msg +=
+              " \u00b7 " +
+              j.creditsUsed +
+              "/" +
+              (j.creditsLimit || "?") +
+              " credits";
+          toast("Test: " + msg, "ok");
+        } else {
+          toast("test failed: " + (j && j.msg ? j.msg : "unknown"), "err");
+        }
+      })
+      .catch(function () {
+        toast("test failed", "err");
+      });
+  }
+
+  function deleteTdKey(id) {
+    fetch("/api/td-keys/" + id, { method: "DELETE" })
+      .then(function (r) {
+        if (!r.ok) {
+          toast("delete failed", "err");
+          return;
+        }
+        toast("Key deleted", "ok");
+        loadTdKeys();
+      })
+      .catch(function () {
+        toast("network error", "err");
+      });
+  }
+
+  function tdkFormToggle(open) {
+    TDK.formOpen = !!open;
+    var f = $("#tdk-add-form");
+    if (!f) return;
+    f.style.display = open ? "block" : "none";
+    if (open) {
+      var labelI = $("#tdk-f-label");
+      var keyI = $("#tdk-f-key");
+      var rateI = $("#tdk-f-rate");
+      var msg = $("#tdk-f-msg");
+      if (labelI) {
+        labelI.value = "";
+        labelI.focus();
+      }
+      if (keyI) keyI.value = "";
+      if (rateI) rateI.value = "8";
+      if (msg) {
+        msg.textContent = "";
+        msg.className = "tdk-form-msg";
+      }
+    }
+  }
+
+  function tdkSetMsg(text, kind) {
+    var msg = $("#tdk-f-msg");
+    if (!msg) return;
+    msg.textContent = text;
+    msg.className = "tdk-form-msg" + (kind ? " " + kind : "");
+  }
+
+  function bindTdKeyForm() {
+    var addBtn = $("#tdk-add-btn");
+    if (addBtn)
+      addBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        tdkFormToggle(!TDK.formOpen);
+      });
+    var cancel = $("#tdk-f-cancel");
+    if (cancel)
+      cancel.addEventListener("click", function () {
+        tdkFormToggle(false);
+      });
+    var test = $("#tdk-f-test");
+    if (test)
+      test.addEventListener("click", function () {
+        var keyI = $("#tdk-f-key");
+        var apiKey = keyI ? keyI.value.trim() : "";
+        if (!apiKey) {
+          tdkSetMsg("enter an API key first", "err");
+          return;
+        }
+        tdkSetMsg("testing\u2026");
+        fetch("/api/td-keys/test-raw", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apiKey: apiKey }),
+        })
+          .then(function (r) {
+            return r.json();
+          })
+          .then(function (j) {
+            if (j && j.ok) {
+              var t = "OK";
+              if (j.plan) t += " \u00b7 " + j.plan;
+              if (typeof j.creditsUsed === "number")
+                t +=
+                  " \u00b7 " +
+                  j.creditsUsed +
+                  "/" +
+                  (j.creditsLimit || "?") +
+                  " credits";
+              tdkSetMsg(t, "ok");
+            } else
+              tdkSetMsg("failed: " + (j && j.msg ? j.msg : "unknown"), "err");
+          })
+          .catch(function () {
+            tdkSetMsg("network error", "err");
+          });
+      });
+    var save = $("#tdk-f-save");
+    if (save)
+      save.addEventListener("click", function () {
+        var label = ($("#tdk-f-label") || {}).value || "";
+        var apiKey = ($("#tdk-f-key") || {}).value || "";
+        var rateRaw = ($("#tdk-f-rate") || {}).value || "8";
+        label = label.trim();
+        apiKey = apiKey.trim();
+        var ratePerMin = parseInt(rateRaw, 10);
+        if (!label || !apiKey) {
+          tdkSetMsg("label and api key are required", "err");
+          return;
+        }
+        if (!ratePerMin || ratePerMin < 1) ratePerMin = 8;
+        tdkSetMsg("saving\u2026");
+        fetch("/api/td-keys", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            label: label,
+            apiKey: apiKey,
+            ratePerMin: ratePerMin,
+            enabled: true,
+          }),
+        })
+          .then(function (r) {
+            return r.json().then(function (j) {
+              return { ok: r.ok, body: j };
+            });
+          })
+          .then(function (out) {
+            if (!out.ok) {
+              tdkSetMsg(
+                "failed: " +
+                  (out.body && out.body.error ? out.body.error : "http error"),
+                "err",
+              );
+              return;
+            }
+            toast("Key added: " + label, "ok");
+            tdkFormToggle(false);
+            loadTdKeys();
+          })
+          .catch(function () {
+            tdkSetMsg("network error", "err");
+          });
+      });
+
+    // Header click toggles the section like other cfggroups.
+    var hd = document.querySelector("#tdk-group [data-tdk-collapse]");
+    if (hd)
+      hd.addEventListener("click", function (e) {
+        // Don't collapse when clicking the add-key button or anything inside the form.
+        if (e.target.closest && e.target.closest("#tdk-add-btn")) return;
+        var grp = $("#tdk-group");
+        if (grp) grp.classList.toggle("collapsed");
+      });
+  }
+
+  // ── Phase 2.5 dashboard pages — Atlas panels ─────────────────────────
+  function escHtml(s) {
+    s = s == null ? "" : String(s);
+    return s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+  function fmtNum(n, dp) {
+    if (n == null || !isFinite(n)) return "—";
+    return Number(n).toFixed(dp == null ? 2 : dp);
+  }
+
+  // ── Active Watchlist ────────────────────────────────────────────────
+  function loadWatchlist() {
+    var meta = $("#wl-meta");
+    if (meta) meta.textContent = "Loading…";
+    fetchJson("/api/setups/watchlist").then(function (r) {
+      var setups = r && r.setups ? r.setups : [];
+      var box = $("#wl-list");
+      var badge = $("#wl-badge");
+      if (badge) badge.textContent = String(setups.length);
+      if (meta) meta.textContent = setups.length + " active";
+      if (!box) return;
+      if (!setups.length) {
+        box.innerHTML =
+          '<div class="empty"><div class="ti">No armed or open setups</div></div>';
+        return;
+      }
+      var html = setups
+        .map(function (s) {
+          var statusCls = s.status === "triggered_open" ? "ok" : "warn";
+          return (
+            '<div class="atrow">' +
+            "<b>#" +
+            s.id +
+            "</b>" +
+            "<span><b>" +
+            escHtml(s.symbol) +
+            "</b> " +
+            escHtml(s.direction || "—") +
+            " · entry " +
+            fmtNum(s.entry, 4) +
+            " · stop " +
+            fmtNum(s.stop, 4) +
+            " · tgt " +
+            fmtNum(s.target, 4) +
+            "</span>" +
+            '<span class="at-tag ' +
+            statusCls +
+            '">' +
+            escHtml(s.status) +
+            "</span>" +
+            "<span>R " +
+            fmtNum(s.rr, 2) +
+            "</span>" +
+            "<span>" +
+            escHtml(s.last_event_kind || "—") +
+            "</span>" +
+            "<span>" +
+            (s.last_event_at
+              ? fmtAgo(new Date(s.last_event_at).getTime())
+              : "—") +
+            "</span>" +
+            "</div>"
+          );
+        })
+        .join("");
+      box.innerHTML = html;
+    });
+  }
+
+  // ── Setup Timeline ──────────────────────────────────────────────────
+  function loadTimeline(setupId) {
+    var meta = $("#tl-meta");
+    var box = $("#tl-list");
+    if (meta) meta.textContent = "Loading setup #" + setupId + "…";
+    fetchJson(
+      "/api/setups/timeline?setupId=" + encodeURIComponent(String(setupId)),
+    ).then(function (r) {
+      var lineage = r && r.lineage ? r.lineage : [];
+      if (meta) meta.textContent = lineage.length + " events";
+      if (!box) return;
+      if (!lineage.length) {
+        box.innerHTML =
+          '<div class="empty"><div class="ti">No lineage rows for setup #' +
+          setupId +
+          "</div></div>";
+        return;
+      }
+      var html = lineage
+        .map(function (row) {
+          var payload;
+          try {
+            payload = JSON.stringify(row.payload_json, null, 2);
+          } catch (e) {
+            payload = String(row.payload_json);
+          }
+          return (
+            '<div class="tlrow">' +
+            "<b>v" +
+            row.version +
+            "</b>" +
+            "<span>" +
+            escHtml(row.event_kind) +
+            "</span>" +
+            "<span>" +
+            escHtml(
+              new Date(row.at).toISOString().replace("T", " ").slice(0, 19),
+            ) +
+            "</span>" +
+            "<span>" +
+            escHtml(row.source || "—") +
+            (row.run_id
+              ? " · run " + escHtml(String(row.run_id).slice(0, 8))
+              : "") +
+            "</span>" +
+            '<div class="tl-payload">' +
+            escHtml(payload) +
+            "</div>" +
+            "</div>"
+          );
+        })
+        .join("");
+      box.innerHTML = html;
+    });
+  }
+  function initTimelinePanel() {
+    var meta = $("#tl-meta");
+    var inp = $("#tl-input");
+    if (inp && inp.value) {
+      var n = Number(inp.value);
+      if (n > 0) loadTimeline(n);
+      return;
+    }
+    if (meta) meta.textContent = "Enter a setup ID";
+  }
+
+  function loadRootCause(setupId) {
+    var box = $("#tl-rootcause-result");
+    if (!box) return;
+    box.innerHTML =
+      '<div class="empty"><div class="ti">Synthesizing root cause for #' +
+      setupId +
+      "…</div></div>";
+    fetchJson("/api/setups/" + setupId + "/root-cause").then(function (r) {
+      if (!r || !r.synthesis) {
+        box.innerHTML =
+          '<div class="empty"><div class="ti">No synthesis available</div></div>';
+        return;
+      }
+      var s = r.synthesis;
+      var rc = s.rootCause || {};
+      var rec = s.recommendation || {};
+      var pat = s.pattern || { occurrenceCount: 0, results: [] };
+      var pats =
+        (pat.results || [])
+          .slice(0, 5)
+          .map(function (p) {
+            return "<li>" + escHtml(JSON.stringify(p).slice(0, 200)) + "</li>";
+          })
+          .join("") || "<li><i>none</i></li>";
+      box.innerHTML =
+        '<div class="atwrap" style="margin-top:12px">' +
+        '<div class="atbar"><span class="ti">Root Cause · setup #' +
+        setupId +
+        "</span></div>" +
+        '<div style="padding:8px">' +
+        '<div><b>Cause</b></div><pre style="white-space:pre-wrap">' +
+        escHtml(rc.causeText || "—") +
+        "</pre>" +
+        "<div><b>Recommendation</b> (" +
+        escHtml(rec.kind || "—") +
+        ")</div>" +
+        '<pre style="white-space:pre-wrap">' +
+        escHtml(rec.text || "—") +
+        "</pre>" +
+        "<div><b>Pattern matches</b> (" +
+        pat.occurrenceCount +
+        ")</div>" +
+        "<ul>" +
+        pats +
+        "</ul>" +
+        (s.pattern_lookup_unavailable
+          ? '<div style="color:#fa8">pattern lookup unavailable (Graphiti down) — using SQL-only path</div>'
+          : "") +
+        "</div></div>";
+    });
+  }
+
+  // ── Setup Reviews ───────────────────────────────────────────────────
+  function loadReviews() {
+    var meta = $("#rv-meta");
+    var box = $("#rv-list");
+    if (meta) meta.textContent = "Loading…";
+    var qs = [];
+    var o = $("#rv-outcome");
+    var m = $("#rv-mistake");
+    var c = $("#rv-context-gap");
+    if (o && o.value) qs.push("outcome=" + encodeURIComponent(o.value));
+    if (m && m.value) qs.push("mistake=" + encodeURIComponent(m.value));
+    if (c && c.value) qs.push("context_gap=" + encodeURIComponent(c.value));
+    var url = "/api/setups/reviews" + (qs.length ? "?" + qs.join("&") : "");
+    fetchJson(url).then(function (r) {
+      var setups = r && r.setups ? r.setups : [];
+      if (meta) meta.textContent = setups.length + " reviews";
+      if (!box) return;
+      if (!setups.length) {
+        box.innerHTML =
+          '<div class="empty"><div class="ti">No matching reviews</div></div>';
+        return;
+      }
+      var html = setups
+        .map(function (s) {
+          var oc =
+            s.outcome === "tp_hit"
+              ? "ok"
+              : s.outcome === "sl_hit"
+                ? "crit"
+                : "warn";
+          var flags = [];
+          if (s.has_mistakes) flags.push("mistakes");
+          if (s.has_context_gaps) flags.push("ctx_gaps");
+          return (
+            '<div class="atrow">' +
+            "<b>#" +
+            s.setup_id +
+            "</b>" +
+            "<span><b>" +
+            escHtml(s.symbol) +
+            "</b> " +
+            escHtml(s.direction || "—") +
+            " · " +
+            escHtml(flags.join(" / ") || "clean") +
+            "</span>" +
+            '<span class="at-tag ' +
+            oc +
+            '">' +
+            escHtml(s.outcome) +
+            "</span>" +
+            "<span>R " +
+            fmtNum(s.realized_r, 2) +
+            "</span>" +
+            "<span>" +
+            (s.hold_minutes != null ? s.hold_minutes + "m" : "—") +
+            "</span>" +
+            "<span>" +
+            escHtml(
+              new Date(s.generated_at)
+                .toISOString()
+                .slice(0, 16)
+                .replace("T", " "),
+            ) +
+            "</span>" +
+            "</div>"
+          );
+        })
+        .join("");
+      box.innerHTML = html;
+    });
+  }
+
+  // ── Improvement Backlog ─────────────────────────────────────────────
+  function loadBacklog() {
+    var meta = $("#bl-meta");
+    var box = $("#bl-list");
+    if (meta) meta.textContent = "Loading…";
+    var qs = [];
+    var k = $("#bl-kind");
+    var st = $("#bl-status");
+    if (k && k.value) qs.push("kind=" + encodeURIComponent(k.value));
+    if (st && st.value) qs.push("status=" + encodeURIComponent(st.value));
+    var url =
+      "/api/improvement-candidates" + (qs.length ? "?" + qs.join("&") : "");
+    fetchJson(url).then(function (r) {
+      var rows = r && r.candidates ? r.candidates : [];
+      var badge = $("#bl-badge");
+      var openCount = 0;
+      for (var i = 0; i < rows.length; i++)
+        if (rows[i].status === "open") openCount++;
+      if (badge) badge.textContent = String(openCount);
+      if (meta)
+        meta.textContent = rows.length + " items · " + openCount + " open";
+      if (!box) return;
+      if (!rows.length) {
+        box.innerHTML =
+          '<div class="empty"><div class="ti">No backlog items</div></div>';
+        return;
+      }
+      var html = rows
+        .map(function (row, idx) {
+          var statuses = [
+            "open",
+            "investigating",
+            "shipped",
+            "rejected",
+            "duplicate_of",
+          ];
+          var opts = statuses
+            .map(function (s) {
+              return (
+                '<option value="' +
+                s +
+                '"' +
+                (s === row.status ? " selected" : "") +
+                ">" +
+                s +
+                "</option>"
+              );
+            })
+            .join("");
+          return (
+            '<div class="blrow" data-bl-idx="' +
+            idx +
+            '">' +
+            "<span>" +
+            escHtml(row.kind) +
+            "</span>" +
+            "<span><b>" +
+            escHtml(row.class) +
+            "</b></span>" +
+            "<span>×" +
+            row.occurrence_count +
+            "</span>" +
+            "<span>" +
+            row.distinct_setups +
+            " setups</span>" +
+            "<span>" +
+            escHtml(
+              new Date(row.last_seen)
+                .toISOString()
+                .slice(0, 16)
+                .replace("T", " "),
+            ) +
+            "</span>" +
+            "<select data-bl-status>" +
+            opts +
+            "</select>" +
+            '<div class="bl-notes">' +
+            '<input type="text" data-bl-notes value="' +
+            escHtml(row.curation_notes || "") +
+            '" placeholder="curation notes (optional)" />' +
+            '<button class="atbtn" data-bl-save type="button">Save</button>' +
+            "</div>" +
+            "</div>"
+          );
+        })
+        .join("");
+      box.innerHTML = html;
+      // Wire save buttons
+      $$("#bl-list .blrow").forEach(function (el, idx) {
+        var btn = el.querySelector("[data-bl-save]");
+        if (!btn) return;
+        btn.addEventListener("click", function () {
+          var row = rows[idx];
+          if (!row) return;
+          var sel = el.querySelector("[data-bl-status]");
+          var notes = el.querySelector("[data-bl-notes]");
+          var body = {
+            kind: row.kind,
+            class: row.class,
+            status: sel ? sel.value : row.status,
+            notes: notes ? notes.value : null,
+          };
+          btn.disabled = true;
+          fetch("/api/improvement-candidates/state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          })
+            .then(function (r) {
+              return r.ok ? r.json() : null;
+            })
+            .then(function (j) {
+              btn.disabled = false;
+              if (j && j.ok) {
+                toast("Saved", "ok");
+                loadBacklog();
+              } else {
+                toast("Save failed", "err");
+              }
+            })
+            .catch(function () {
+              btn.disabled = false;
+              toast("Network error", "err");
+            });
+        });
+      });
+    });
+  }
+
+  function bindAtlasPanels() {
+    var wlBtn = $("#wl-refresh");
+    if (wlBtn) wlBtn.addEventListener("click", loadWatchlist);
+    var tlBtn = $("#tl-load");
+    var tlInp = $("#tl-input");
+    if (tlBtn && tlInp) {
+      tlBtn.addEventListener("click", function () {
+        var n = Number(tlInp.value);
+        if (n > 0) loadTimeline(n);
+      });
+      tlInp.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          var n = Number(tlInp.value);
+          if (n > 0) loadTimeline(n);
+        }
+      });
+    }
+    var rvBtn = $("#rv-apply");
+    if (rvBtn) rvBtn.addEventListener("click", loadReviews);
+    var rcBtn = $("#tl-rootcause");
+    if (rcBtn) {
+      rcBtn.addEventListener("click", function () {
+        var inp = $("#tl-input");
+        var n = inp ? Number(inp.value) : 0;
+        if (n > 0) loadRootCause(n);
+      });
+    }
+    var blBtn = $("#bl-apply");
+    if (blBtn) blBtn.addEventListener("click", loadBacklog);
+  }
+
+  // ── Boot ─────────────────────────────────────────────────────────────
+  document.addEventListener("DOMContentLoaded", function () {
+    $$(".navitem").forEach(function (el) {
+      el.addEventListener("click", function (e) {
+        e.preventDefault();
+        setView(el.getAttribute("data-view"));
+      });
+    });
+    window.addEventListener("hashchange", function () {
+      setView(currentView());
+    });
+    setView(currentView());
+    refreshProcesses();
+    bindTdKeyForm();
+    bindAtlasPanels();
+    setInterval(function () {
+      if (currentView() === "overview") refreshOverview();
+      if (currentView() === "config") loadTdKeys();
+      if (currentView() === "watchlist") loadWatchlist();
+    }, 4000);
+    setInterval(refreshProcesses, 2000);
+  });
+})();

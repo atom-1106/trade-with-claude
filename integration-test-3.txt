@@ -1,0 +1,81 @@
+﻿dist\claude-code.exe : (node:15220) [DEP0040] DeprecationWarning: The 
+`punycode` module is deprecated. Please use a userland alternative instead.
+At line:1 char:1
++ dist\claude-code.exe -p "Use twelvedata to get 30 candles of EUR/USD  ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((node:15220) [D...native instead. 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(Use `claude-code --trace-deprecation ...` to show where the warning was 
+created)
+---
+
+## EUR/USD 15min Analysis ÔÇö 2026-04-19
+
+### Candle Data (30 bars ┬À 13:45ÔÇô21:00 UTC)
+
+| Field | Value |
+|---|---|
+| Period | 2026-04-19 13:45 ÔåÆ 21:00 |
+| Session High | **1.17746** (14:15 / 14:45) |
+| Session Low | **1.17668** (16:00 ÔÇö spike) |
+| Last Close | **1.17733** |
+| Overall Range | ~7.8 pips (tight consolidation) |
+
+---
+
+### D5 ÔÇö Key Institutional Levels
+
+| Level Type | Price | Distance (pips) | Role | Significance |
+|---|---|---|---|---|
+| Daily Open | 1.17700 | 0 | ÔÇö | Moderate |
+| Quarter Round | 1.17750 | +5 | Resistance | Minor |
+| **PDL / Weekly Open / Half Round** | **1.17500** | **-20** | **Support** | **Major** |
+| Quarter Round | 1.18000 | +30 | Resistance | Minor |
+| **PWL** | **1.17000** | **-70** | **Support** | **Major** |
+| **PDH / PWH / Half Round** | **1.18500** | **+80** | **Resistance** | **Major** |
+
+> PDH and PWH coincide at 1.185 ÔÇö a high-confluence resistance ceiling.
+
+---
+
+### D6 ÔÇö HTF Supply Zone (1.178ÔÇô1.180) Projected to 15min
+
+| Field | Result |
+|---|---|
+| Refined LTF Zone | **None** ÔÇö price not yet inside HTF zone |
+| SL Reduction | 0 pips |
+| R:R Improvement | 1├ù |
+| Interpretation | All 30 candles trade **below** the 1.178ÔÇô1.180 supply zone; no LTF refinement possible until price enters the zone |
+
+---
+
+### D7 ÔÇö Mitigation Block (Broken Resistance 1.178ÔÇô1.179, Bullish Break)
+
+| Field | Result |
+|---|---|
+| Mitigation Block | **None detected** |
+| Interpretation | Price has not retraced into the 1.178ÔÇô1.179 broken zone; no RÔåÆS flip confirmed on 15min candles. Zone is **above** current market (~+5ÔÇô19 pips away) |
+
+---
+
+### D8 ÔÇö Zone Blockers (Long from 1.177)
+
+| # | Blocker Type | Level | Distance | Pauses? | Reverses? |
+|---|---|---|---|---|---|
+| 1 | Liquidity Pool (Buy Stops) | **1.18000** | **+30 pips** | **Yes** | No |
+| 2 | Institutional Level (PDH) | **1.18500** | **+80 pips** | No | No |
+
+| Summary Field | Value |
+|---|---|
+| Path Quality | **Clear** |
+| Realistic TP | **1.18289** (~+29 pips) |
+| Clear Path Pips | 999 (no hard wall before TP) |
+| Key Risk | Buy-stop liquidity at 1.180 likely causes a pause/wick before continuation |
+
+---
+
+### Overall Takeaway
+
+Price is locked in a **~7.8-pip range** (1.1767ÔÇô1.1775) around the **Daily Open at 1.177**. The HTF supply zone (1.178ÔÇô1.180) and mitigation block remain unengaged ÔÇö price hasn't reached them yet. For a long from 1.177, the first blocker is the **buy-stop liquidity cluster at 1.180** (likely to cause a pause), with the realistic TP capped near **1.1829** before the major **PDH/PWH wall at 1.185**.

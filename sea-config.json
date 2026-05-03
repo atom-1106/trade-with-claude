@@ -1,0 +1,9 @@
+{
+  "main": "dist/sea-entry.js",
+  "output": "dist/sea-prep.blob",
+  "disableExperimentalSEAWarning": true,
+  "useCodeCache": false,
+  "assets": {
+    "cli.mjs": "dist/cli.mjs"
+  }
+}

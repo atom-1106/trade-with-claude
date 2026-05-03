@@ -1,0 +1,38 @@
+﻿dist\claude-code.exe : (node:36388) [DEP0040] DeprecationWarning: The 
+`punycode` module is deprecated. Please use a userland alternative instead.
+At line:1 char:1
++ dist\claude-code.exe -p "Use twelvedata to get 50 candles EUR/USD 15m ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((node:36388) [D...native instead. 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(Use `claude-code --trace-deprecation ...` to show where the warning was 
+created)
+Here are all results compiled into the summary table.
+
+---
+
+## EUR/USD 15min ÔÇö Pattern Scan Summary (2026-04-19)
+**Data:** 50 candles ┬À 08:45ÔÇô21:00 UTC ┬À Range 1.17629ÔÇô1.17757
+
+| # | Tool | Result | Key Finding |
+|---|------|--------|-------------|
+| G1 | DetectEngulfing | **PASS** | 2├ù bullish engulfing ÔÇö idx 38 (18:15), idx 42 (19:15) ┬À grade C ┬À not at zone ┬À no vol confirm |
+| G2 | DetectPinBar | **PASS** | 8├ù bearish pin bars ÔÇö 16:45 through 21:00 ┬À wick ratios 3ÔÇô6├ù ┬À grade C ┬À none at zone |
+| G3 | DetectInsideBar | **PASS** | 7├ù inside bars ÔÇö 17:00 through 20:45 ┬À compression 78ÔÇô100% ┬À grade C |
+| G4 | DetectDojiStar | **PASS** | 3├ù dojis ÔÇö 17:00, 18:45, 20:45 ┬À body 0% ┬À preceding trend up ┬À grade C |
+| G5 | DetectBreakAndRetest | **FAIL** | No break-and-retest found vs support @ 1.17700 |
+| G6 | DetectFailedBreakout | **PASS** | 1├ù failed break low ÔÇö idx 29 (16:00) ┬À breached 1.177 by 3.2 pips ┬À reversed ┬À trapped shorts ┬À grade C |
+| H3 | PremiumDiscount | **PASS** | Price @ **PREMIUM** (66.7% of range) ┬À equilibrium 1.17650 ┬À implication: **sell only** |
+| H4 | FibonacciLevels | **PASS** | Current 1.177 sits between **0.236ÔÇô0.382** retracement ┬À OTE zone (0.618ÔÇô0.786): 1.17564ÔÇô1.17615 |
+
+---
+
+### Notable observations
+
+- **Bearish bias dominant:** H3 flags premium at 66.7% ÔÇö rules out long entries until price pulls back to 1.1765 equilibrium or below.
+- **G5 no-signal:** Price never cleanly broke and retested 1.177 support from above; the level was merely poked (G6 failed break, 3.2 pip penetration, weak reversal).
+- **OTE zone not yet reached:** Fibonacci OTE (1.17564ÔÇô1.17615) is ~8ÔÇô13 pips below current price ÔÇö no discount entry is available.
+- **All pattern grades are C:** No zone confluence, no volume confirmation on any candle pattern ÔÇö signals are structurally present but low conviction.
+- **Inside bars + dojis 17:00ÔÇô21:00:** Persistent compression/indecision in the NY close window suggests consolidation, consistent with lack of a breakout signal.

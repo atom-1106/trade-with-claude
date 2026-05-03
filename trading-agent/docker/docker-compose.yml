@@ -1,0 +1,184 @@
+version: "3.9"
+
+services:
+  timescale:
+    image: timescale/timescaledb:latest-pg16
+    container_name: trading-timescale
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: trading
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: trading
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d trading"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: trading-redis
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "512mb",
+        "--maxmemory-policy",
+        "allkeys-lru",
+      ]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    container_name: trading-worker
+    restart: unless-stopped
+    depends_on:
+      timescale:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TIMESCALE_URL: postgres://trading:trading@timescale:5432/trading
+      REDIS_URL: redis://redis:6379
+      TWELVEDATA_API_KEY: ${TWELVEDATA_API_KEY}
+      SYMBOLS: ${SYMBOLS:-EUR/USD}
+      PROFILE: ${PROFILE:-intraday_15min}
+      TICK_INTERVAL_MS: ${TICK_INTERVAL_MS:-300000}
+      BACKFILL_DAYS: ${BACKFILL_DAYS:-30}
+      MAX_CONCURRENCY: ${MAX_CONCURRENCY:-3}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CRITIC_ENABLED: ${CRITIC_ENABLED:-false}
+      CRITIC_WAL_DIR: /var/lib/critic/wal
+      CRITIC_SNAPSHOT_DIR: /var/lib/critic/snapshots
+      # Phase 2.5c — Graphiti projector sidecar
+      GRAPHITI_ENABLED: ${GRAPHITI_ENABLED:-false}
+      GRAPHITI_PROJECTOR_URL: http://graphiti-projector:8765
+      GRAPHITI_STREAM_KEY: ${GRAPHITI_STREAM_KEY:-stream:setup_lineage}
+      GRAPHITI_PROJECT_REVALIDATIONS: ${GRAPHITI_PROJECT_REVALIDATIONS:-false}
+    volumes:
+      - critic_data:/var/lib/critic
+
+  critic:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    container_name: trading-critic
+    restart: unless-stopped
+    command: ["node", "dist/critic/index.js"]
+    depends_on:
+      timescale:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # Critic uses an ISOLATED logical database on the same Postgres instance.
+      # Operator must create `critic_db` once: `createdb -U trading critic_db`.
+      CRITIC_DB_URL: postgres://trading:trading@timescale:5432/critic_db
+      REDIS_URL: redis://redis:6379
+      CRITIC_WAL_DIR: /var/lib/critic/wal
+      CRITIC_SNAPSHOT_DIR: /var/lib/critic/snapshots
+      CRITIC_EVIDENCE_DIR: /var/lib/critic/evidence
+      CRITIC_INDEX_CACHE_DIR: /var/lib/critic/cache
+      CRITIC_SOURCE_ROOT: /app/src
+      CRITIC_HEALTH_PORT: 9100
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Required if enricher is enabled; default disabled in Phase 0.
+      CRITIC_LLM_PROVIDER: ${CRITIC_LLM_PROVIDER:-disabled}
+      CRITIC_LLM_API_KEY: ${CRITIC_LLM_API_KEY:-}
+    ports:
+      - "9100:9100"
+    volumes:
+      # RW: WAL, snapshots, evidence, cache.
+      - critic_data:/var/lib/critic
+      # RO: source bind-mount so critic can index without write access.
+      - ../src:/app/src:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget --quiet --tries=1 --spider http://localhost:9100/health || exit 1",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ─── Phase 2.5c: temporal-KG sidecar ──────────────────────────────────
+  # FalkorDB = Redis with the FalkorDB graph module loaded. Same wire
+  # protocol as plain Redis; runs on a separate port to keep the data
+  # cache (port 6379) and the graph store (port 6380) isolated.
+  falkordb:
+    image: falkordb/falkordb:latest
+    container_name: trading-falkordb
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - falkordb_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Python sidecar that consumes `stream:setup_lineage` from the worker's
+  # Redis and projects events into FalkorDB via graphiti-core. Also serves
+  # the `/search` HTTP API the TS critic queries for cross-setup pattern
+  # context. Optional — worker keeps running fine if this is down.
+  graphiti-projector:
+    build:
+      context: ../graphiti-projector
+      dockerfile: Dockerfile
+    container_name: trading-graphiti-projector
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      falkordb:
+        condition: service_healthy
+    environment:
+      REDIS_URL: redis://redis:6379
+      FALKORDB_URL: redis://falkordb:6379
+      FALKORDB_GRAPH: ${FALKORDB_GRAPH:-atlas_lineage}
+      GRAPHITI_STREAM_KEY: ${GRAPHITI_STREAM_KEY:-stream:setup_lineage}
+      GRAPHITI_PROJECT_REVALIDATIONS: ${GRAPHITI_PROJECT_REVALIDATIONS:-false}
+      LLM_GRAPHITI_DAILY_USD_CAP: ${LLM_GRAPHITI_DAILY_USD_CAP:-5}
+      GRAPHITI_LLM_MODEL: ${GRAPHITI_LLM_MODEL:-gemini-2.5-flash}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "8765:8765"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8765/health',timeout=2).status==200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  timescale_data:
+  redis_data:
+  critic_data:
+  falkordb_data:

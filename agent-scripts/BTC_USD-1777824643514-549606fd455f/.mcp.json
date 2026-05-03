@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "trading-agent": {
+      "command": "node",
+      "args": [
+        "E:\\ClaudeCode\\claude-code-main\\trading-agent\\dist\\index.js"
+      ]
+    }
+  }
+}
