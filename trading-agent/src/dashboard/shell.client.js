@@ -36,6 +36,33 @@
     if (d < 3600000) return Math.floor(d / 60000) + "m ago";
     return Math.floor(d / 3600000) + "h ago";
   }
+  // ── Indian Standard Time helpers (UTC+05:30) ──────────────────────
+  // All dashboard timestamps render in IST regardless of the browser TZ
+  // so multiple operators see the same wall-clock values.
+  var IST_OFFSET_MIN = 330;
+  function _padIst(n) {
+    return n < 10 ? "0" + n : "" + n;
+  }
+  function fmtIst(v, opts) {
+    if (v == null || v === "") return "—";
+    var t = typeof v === "number" ? v : Date.parse(String(v));
+    if (!isFinite(t)) return "—";
+    var d = new Date(t + IST_OFFSET_MIN * 60000);
+    var s =
+      d.getUTCFullYear() +
+      "-" +
+      _padIst(d.getUTCMonth() + 1) +
+      "-" +
+      _padIst(d.getUTCDate()) +
+      " " +
+      _padIst(d.getUTCHours()) +
+      ":" +
+      _padIst(d.getUTCMinutes()) +
+      ":" +
+      _padIst(d.getUTCSeconds());
+    if (opts && opts.short) s = s.slice(0, 16); // YYYY-MM-DD HH:mm
+    return s + " IST";
+  }
 
   // ── Toasts ───────────────────────────────────────────────────────────
   function toast(msg, kind) {
@@ -68,6 +95,7 @@
       h !== "watchlist" &&
       h !== "timeline" &&
       h !== "reviews" &&
+      h !== "history" &&
       h !== "backlog"
     )
       return "overview";
@@ -92,6 +120,7 @@
         watchlist: "Active Watchlist",
         timeline: "Setup Timeline",
         reviews: "Setup Reviews",
+        history: "Setup History",
         backlog: "Improvement Backlog",
       };
       sub.textContent = labels[name] || name;
@@ -106,6 +135,7 @@
     if (name === "watchlist") loadWatchlist();
     if (name === "timeline") initTimelinePanel();
     if (name === "reviews") loadReviews();
+    if (name === "history") loadHistory();
     if (name === "backlog") loadBacklog();
   }
 
@@ -1363,26 +1393,7 @@
 
   // ── Config audit log ────────────────────────────────────────────────
   function fmtAuditTs(iso) {
-    if (!iso) return "—";
-    var t = Date.parse(iso);
-    if (isNaN(t)) return "—";
-    var d = new Date(t);
-    var pad = function (n) {
-      return n < 10 ? "0" + n : "" + n;
-    };
-    return (
-      d.getFullYear() +
-      "-" +
-      pad(d.getMonth() + 1) +
-      "-" +
-      pad(d.getDate()) +
-      " " +
-      pad(d.getHours()) +
-      ":" +
-      pad(d.getMinutes()) +
-      ":" +
-      pad(d.getSeconds())
-    );
+    return fmtIst(iso);
   }
 
   function truncVal(v, max) {
@@ -2048,7 +2059,9 @@
         .map(function (s) {
           var statusCls = s.status === "triggered_open" ? "ok" : "warn";
           return (
-            '<div class="atrow">' +
+            '<div class="atrow wl-click" data-setup-id="' +
+            s.id +
+            '" style="cursor:pointer">' +
             "<b>#" +
             s.id +
             "</b>" +
@@ -2084,14 +2097,199 @@
         })
         .join("");
       box.innerHTML = html;
+      // Click row → open Setup Timeline
+      box.querySelectorAll(".wl-click").forEach(function (el) {
+        el.addEventListener("click", function () {
+          var id = Number(el.getAttribute("data-setup-id"));
+          if (!(id > 0)) return;
+          var inp = $("#tl-input");
+          if (inp) inp.value = String(id);
+          window.location.hash = "#timeline";
+          setView("timeline");
+          loadTimeline(id);
+        });
+      });
     });
   }
-
   // ── Setup Timeline ──────────────────────────────────────────────────
+  function statusBadgeCls(kind) {
+    if (kind === "triggered") return "warn";
+    if (kind === "closed") return "ok";
+    if (kind === "cancelled" || kind === "expired") return "off";
+    if (kind === "updated" || kind === "revalidated_unchanged") return "muted";
+    return "info";
+  }
+  function fmtTs(v) {
+    if (!v) return "—";
+    var t = Date.parse(String(v));
+    if (!isFinite(t)) return String(v);
+    return fmtIst(t) + "  (" + fmtAgo(t) + ")";
+  }
+  function valueGrid(items) {
+    var cells = items
+      .filter(function (kv) {
+        return kv && kv[1] != null && kv[1] !== "";
+      })
+      .map(function (kv) {
+        return (
+          '<div class="tl-kv"><span class="tl-k">' +
+          escHtml(kv[0]) +
+          "</span>" +
+          '<span class="tl-v">' +
+          escHtml(String(kv[1])) +
+          "</span></div>"
+        );
+      })
+      .join("");
+    return cells ? '<div class="tl-grid">' + cells + "</div>" : "";
+  }
+  function reasoningPanel(label, txt) {
+    if (!txt) return "";
+    return (
+      '<div class="tl-reason"><div class="tl-reason-h">' +
+      escHtml(label) +
+      '</div><div class="tl-reason-b">' +
+      escHtml(String(txt)) +
+      "</div></div>"
+    );
+  }
+  function renderTimelineSummary(s) {
+    if (!s) {
+      var bx = $("#tl-summary");
+      if (bx) bx.innerHTML = "";
+      return;
+    }
+    var statusCls =
+      s.status === "closed"
+        ? s.outcome === "tp_hit"
+          ? "ok"
+          : s.outcome === "sl_hit"
+            ? "off"
+            : "muted"
+        : s.status === "triggered_open"
+          ? "warn"
+          : s.status === "cancelled" || s.status === "expired"
+            ? "off"
+            : "info";
+    var hold = "—";
+    if (s.triggeredAt && s.closedAt) {
+      var ms = Date.parse(s.closedAt) - Date.parse(s.triggeredAt);
+      if (isFinite(ms) && ms >= 0) hold = Math.round(ms / 60000) + " min";
+    }
+    var html =
+      '<div class="atwrap" style="margin:8px 0">' +
+      '<div class="atbar">' +
+      '<span class="ti">Setup #' +
+      s.id +
+      " · " +
+      escHtml(s.symbol) +
+      " · " +
+      escHtml(s.direction || "—") +
+      "</span>" +
+      '<span class="at-tag ' +
+      statusCls +
+      '">' +
+      escHtml(s.status) +
+      (s.outcome ? " · " + escHtml(s.outcome) : "") +
+      "</span>" +
+      '<span class="meta">' +
+      s.eventCount +
+      " events</span>" +
+      "</div>" +
+      '<div style="padding:8px">' +
+      valueGrid([
+        ["Entry (current)", fmtNum(s.currentEntry, 4)],
+        ["Stop (current)", fmtNum(s.currentStop, 4)],
+        ["Target (current)", fmtNum(s.currentTarget, 4)],
+        ["R:R (current)", fmtNum(s.currentRR, 2)],
+        ["Realized R", s.realizedR == null ? "—" : fmtNum(s.realizedR, 2)],
+        ["Exit price", s.exitPrice == null ? "—" : fmtNum(s.exitPrice, 4)],
+        ["Hold time", hold],
+        ["Armed at", fmtTs(s.armedAt)],
+        ["Triggered at", fmtTs(s.triggeredAt)],
+        ["Closed at", fmtTs(s.closedAt)],
+        ["Expires at", fmtTs(s.expiresAt)],
+      ]) +
+      reasoningPanel("Original rationale", s.rationale) +
+      "</div></div>";
+    var box = $("#tl-summary");
+    if (box) box.innerHTML = html;
+  }
+  function renderTimelineCard(row) {
+    var kind = row.event_kind || "—";
+    var pl = row.payload_json || {};
+    var rows = [];
+    if (pl.entry != null) rows.push(["entry", fmtNum(pl.entry, 4)]);
+    if (pl.stop != null) rows.push(["stop", fmtNum(pl.stop, 4)]);
+    if (pl.target != null) rows.push(["target", fmtNum(pl.target, 4)]);
+    if (pl.rr != null) rows.push(["rr", fmtNum(pl.rr, 2)]);
+    if (pl.exitPrice != null) rows.push(["exit", fmtNum(pl.exitPrice, 4)]);
+    if (pl.realizedR != null) rows.push(["realR", fmtNum(pl.realizedR, 2)]);
+    if (pl.outcome) rows.push(["outcome", String(pl.outcome)]);
+    if (pl.outcomeReason) rows.push(["reason", String(pl.outcomeReason)]);
+    if (pl.patch && typeof pl.patch === "object") {
+      Object.keys(pl.patch).forEach(function (k) {
+        var v = pl.patch[k];
+        if (v == null) return;
+        rows.push(["→ " + k, typeof v === "number" ? fmtNum(v, 4) : String(v)]);
+      });
+    }
+    if (pl.trigger && typeof pl.trigger === "object") {
+      rows.push(["trigger", JSON.stringify(pl.trigger).slice(0, 120)]);
+    }
+    var reason =
+      (pl.rationale && String(pl.rationale)) ||
+      (pl.reason && String(pl.reason)) ||
+      (pl.note && String(pl.note)) ||
+      (pl.postMortem &&
+        pl.postMortem.summary &&
+        String(pl.postMortem.summary)) ||
+      "";
+    var fullPayload;
+    try {
+      fullPayload = JSON.stringify(pl, null, 2);
+    } catch (e) {
+      fullPayload = String(pl);
+    }
+    var atFmt = fmtTs(row.at);
+    return (
+      '<div class="tlcard">' +
+      '<div class="tlcard-h">' +
+      '<span class="at-tag ' +
+      statusBadgeCls(kind) +
+      '">' +
+      escHtml(kind) +
+      "</span>" +
+      '<span class="tlcard-v">v' +
+      row.version +
+      "</span>" +
+      '<span class="tlcard-at">' +
+      escHtml(atFmt) +
+      "</span>" +
+      '<span class="tlcard-src">' +
+      escHtml(row.source || "—") +
+      (row.run_id ? " · run " + escHtml(String(row.run_id).slice(0, 8)) : "") +
+      "</span>" +
+      "</div>" +
+      valueGrid(rows) +
+      reasoningPanel("Reasoning", reason) +
+      '<details class="tl-raw"><summary>raw payload</summary><pre>' +
+      escHtml(fullPayload) +
+      "</pre></details>" +
+      "</div>"
+    );
+  }
   function loadTimeline(setupId) {
     var meta = $("#tl-meta");
     var box = $("#tl-list");
     if (meta) meta.textContent = "Loading setup #" + setupId + "…";
+    fetchJson("/api/setups/" + encodeURIComponent(String(setupId)) + "/summary")
+      .then(function (r) {
+        renderTimelineSummary(r && r.summary);
+      })
+      .catch(function () {
+        renderTimelineSummary(null);
+      });
     fetchJson(
       "/api/setups/timeline?setupId=" + encodeURIComponent(String(setupId)),
     ).then(function (r) {
@@ -2105,41 +2303,7 @@
           "</div></div>";
         return;
       }
-      var html = lineage
-        .map(function (row) {
-          var payload;
-          try {
-            payload = JSON.stringify(row.payload_json, null, 2);
-          } catch (e) {
-            payload = String(row.payload_json);
-          }
-          return (
-            '<div class="tlrow">' +
-            "<b>v" +
-            row.version +
-            "</b>" +
-            "<span>" +
-            escHtml(row.event_kind) +
-            "</span>" +
-            "<span>" +
-            escHtml(
-              new Date(row.at).toISOString().replace("T", " ").slice(0, 19),
-            ) +
-            "</span>" +
-            "<span>" +
-            escHtml(row.source || "—") +
-            (row.run_id
-              ? " · run " + escHtml(String(row.run_id).slice(0, 8))
-              : "") +
-            "</span>" +
-            '<div class="tl-payload">' +
-            escHtml(payload) +
-            "</div>" +
-            "</div>"
-          );
-        })
-        .join("");
-      box.innerHTML = html;
+      box.innerHTML = lineage.map(renderTimelineCard).join("");
     });
   }
   function initTimelinePanel() {
@@ -2262,12 +2426,7 @@
             (s.hold_minutes != null ? s.hold_minutes + "m" : "—") +
             "</span>" +
             "<span>" +
-            escHtml(
-              new Date(s.generated_at)
-                .toISOString()
-                .slice(0, 16)
-                .replace("T", " "),
-            ) +
+            escHtml(fmtIst(s.generated_at, { short: true })) +
             "</span>" +
             "</div>"
           );
@@ -2343,12 +2502,7 @@
             row.distinct_setups +
             " setups</span>" +
             "<span>" +
-            escHtml(
-              new Date(row.last_seen)
-                .toISOString()
-                .slice(0, 16)
-                .replace("T", " "),
-            ) +
+            escHtml(fmtIst(row.last_seen, { short: true })) +
             "</span>" +
             "<select data-bl-status>" +
             opts +
@@ -2406,6 +2560,168 @@
     });
   }
 
+  // ── Setup History page ──────────────────────────────────────────────
+  var HISTORY_PAGE = 100;
+  var historyOffset = 0;
+  function pct(n) {
+    if (n == null || !isFinite(n)) return "—";
+    return (n * 100).toFixed(1) + "%";
+  }
+  function renderHistorySummary(s) {
+    var box = $("#hi-summary");
+    if (!box) return;
+    if (!s) {
+      box.innerHTML = "";
+      return;
+    }
+    var tile = function (label, value, cls) {
+      return (
+        '<div class="hi-tile' +
+        (cls ? " " + cls : "") +
+        '">' +
+        '<div class="hi-tile-v">' +
+        escHtml(String(value)) +
+        "</div>" +
+        '<div class="hi-tile-l">' +
+        escHtml(label) +
+        "</div>" +
+        "</div>"
+      );
+    };
+    box.innerHTML =
+      '<div class="hi-tiles">' +
+      tile("Total", s.total) +
+      tile("Wins", s.wins, "ok") +
+      tile("Losses", s.losses, "off") +
+      tile("Breakeven", s.breakeven) +
+      tile("Cancelled", s.cancelled) +
+      tile("Expired", s.expired) +
+      tile("Open", s.open, "warn") +
+      tile("Win rate", pct(s.winRate), "info") +
+      tile(
+        "Avg R",
+        s.avgRealizedR == null ? "—" : Number(s.avgRealizedR).toFixed(2),
+      ) +
+      tile("Sum R", Number(s.sumRealizedR || 0).toFixed(2)) +
+      "</div>";
+  }
+  function renderHistoryRows(rows) {
+    var box = $("#hi-list");
+    if (!box) return;
+    if (!rows || !rows.length) {
+      box.innerHTML =
+        '<div class="empty"><div class="ti">No setups match these filters</div></div>';
+      return;
+    }
+    var html = rows
+      .map(function (r) {
+        var statusCls =
+          r.status === "closed"
+            ? r.outcome === "tp_hit"
+              ? "ok"
+              : r.outcome === "sl_hit"
+                ? "off"
+                : "muted"
+            : r.status === "triggered_open"
+              ? "warn"
+              : r.status === "cancelled" || r.status === "expired"
+                ? "off"
+                : "info";
+        var hold = r.holdMinutes == null ? "—" : r.holdMinutes + " min";
+        return (
+          '<div class="atrow hi-row hi-click" data-setup-id="' +
+          r.id +
+          '" style="cursor:pointer">' +
+          "<b>#" +
+          r.id +
+          "</b>" +
+          "<span><b>" +
+          escHtml(r.symbol) +
+          "</b> " +
+          escHtml(r.direction || "—") +
+          "</span>" +
+          '<span class="at-tag ' +
+          statusCls +
+          '">' +
+          escHtml(r.status) +
+          (r.outcome ? " · " + escHtml(r.outcome) : "") +
+          "</span>" +
+          "<span>entry " +
+          fmtNum(r.entry, 4) +
+          " · stop " +
+          fmtNum(r.stop, 4) +
+          " · tgt " +
+          fmtNum(r.target, 4) +
+          "</span>" +
+          "<span>R " +
+          fmtNum(r.rr, 2) +
+          (r.realizedR != null ? " · realR " + fmtNum(r.realizedR, 2) : "") +
+          "</span>" +
+          "<span>hold " +
+          escHtml(hold) +
+          "</span>" +
+          "<span>" +
+          escHtml(
+            r.closedAt
+              ? fmtIst(r.closedAt)
+              : r.armedAt
+                ? fmtIst(r.armedAt)
+                : "—",
+          ) +
+          "</span>" +
+          "</div>"
+        );
+      })
+      .join("");
+    box.innerHTML = html;
+    box.querySelectorAll(".hi-click").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = Number(el.getAttribute("data-setup-id"));
+        if (!(id > 0)) return;
+        var inp = $("#tl-input");
+        if (inp) inp.value = String(id);
+        window.location.hash = "#timeline";
+        setView("timeline");
+        loadTimeline(id);
+      });
+    });
+  }
+  function loadHistory() {
+    var meta = $("#hi-meta");
+    if (meta) meta.textContent = "Loading…";
+    var p = new URLSearchParams();
+    var sym = ($("#hi-symbol") || {}).value;
+    var oc = ($("#hi-outcome") || {}).value;
+    var st = ($("#hi-status") || {}).value;
+    var df = ($("#hi-from") || {}).value;
+    var dt = ($("#hi-to") || {}).value;
+    if (sym) p.set("symbol", sym.toUpperCase());
+    if (oc) p.set("outcome", oc);
+    if (st) p.set("status", st);
+    if (df) p.set("dateFrom", df);
+    if (dt) p.set("dateTo", dt + "T23:59:59Z");
+    p.set("limit", String(HISTORY_PAGE));
+    p.set("offset", String(historyOffset));
+    fetchJson("/api/setups/history?" + p.toString())
+      .then(function (r) {
+        var summary = (r && r.summary) || null;
+        var rows = (r && r.rows) || [];
+        renderHistorySummary(summary);
+        renderHistoryRows(rows);
+        if (meta) {
+          var shown = rows.length;
+          var total = summary ? summary.total : shown;
+          var endIdx = historyOffset + shown;
+          meta.textContent = total
+            ? historyOffset + 1 + "–" + endIdx + " of " + total
+            : "0 of 0";
+        }
+      })
+      .catch(function () {
+        if (meta) meta.textContent = "Error";
+      });
+  }
+
   function bindAtlasPanels() {
     var wlBtn = $("#wl-refresh");
     if (wlBtn) wlBtn.addEventListener("click", loadWatchlist);
@@ -2435,6 +2751,36 @@
     }
     var blBtn = $("#bl-apply");
     if (blBtn) blBtn.addEventListener("click", loadBacklog);
+    var hiApply = $("#hi-apply");
+    if (hiApply)
+      hiApply.addEventListener("click", function () {
+        historyOffset = 0;
+        loadHistory();
+      });
+    var hiPrev = $("#hi-prev");
+    if (hiPrev)
+      hiPrev.addEventListener("click", function () {
+        historyOffset = Math.max(0, historyOffset - HISTORY_PAGE);
+        loadHistory();
+      });
+    var hiNext = $("#hi-next");
+    if (hiNext)
+      hiNext.addEventListener("click", function () {
+        historyOffset = historyOffset + HISTORY_PAGE;
+        loadHistory();
+      });
+    ["hi-symbol", "hi-outcome", "hi-status", "hi-from", "hi-to"].forEach(
+      function (id) {
+        var el = $("#" + id);
+        if (el)
+          el.addEventListener("keydown", function (e) {
+            if (e.key === "Enter") {
+              historyOffset = 0;
+              loadHistory();
+            }
+          });
+      },
+    );
   }
 
   // ── Boot ─────────────────────────────────────────────────────────────

@@ -38,11 +38,16 @@ import {
 } from "./llmTest.js";
 import {
   getSetupLineage as defaultGetSetupLineage,
+  getSetupSummary as defaultGetSetupSummary,
   listActiveWatchlist as defaultListActiveWatchlist,
   listClosedSetupsWithPostmortems as defaultListClosedReviews,
   listImprovementCandidates as defaultListImprovementCandidates,
+  listSetupHistory as defaultListSetupHistory,
   upsertImprovementCandidateState as defaultUpsertImprovementCandidateState,
   type SetupLineageRow,
+  type SetupSummary,
+  type SetupHistoryFilters,
+  type SetupHistoryResult,
   type ActiveWatchlistRow,
   type ClosedSetupReviewRow,
   type ListClosedSetupReviewsInput,
@@ -64,8 +69,10 @@ import {
  */
 export interface DashboardDataDeps {
   getSetupLineage(setupId: number): Promise<SetupLineageRow[]>;
+  getSetupSummary(setupId: number): Promise<SetupSummary | null>;
   listActiveWatchlist(limit?: number): Promise<ActiveWatchlistRow[]>;
   listClosedSetupsWithPostmortems(input: ListClosedSetupReviewsInput): Promise<ClosedSetupReviewRow[]>;
+  listSetupHistory(input: SetupHistoryFilters): Promise<SetupHistoryResult>;
   listImprovementCandidates(input: ListImprovementCandidatesInput): Promise<ImprovementCandidateRow[]>;
   upsertImprovementCandidateState(input: UpsertImprovementCandidateStateInput): Promise<void>;
   buildRootCauseSynthesis(input: { setupId: number }): Promise<RootCauseSynthesis>;
@@ -214,6 +221,8 @@ export function createMainDashboardHandler(opts: MainDashboardOptions) {
         : null);
   const dataDeps: DashboardDataDeps = {
     getSetupLineage: opts.dataDeps?.getSetupLineage ?? defaultGetSetupLineage,
+    getSetupSummary: opts.dataDeps?.getSetupSummary ?? defaultGetSetupSummary,
+    listSetupHistory: opts.dataDeps?.listSetupHistory ?? defaultListSetupHistory,
     listActiveWatchlist: opts.dataDeps?.listActiveWatchlist ?? defaultListActiveWatchlist,
     listClosedSetupsWithPostmortems:
       opts.dataDeps?.listClosedSetupsWithPostmortems ?? defaultListClosedReviews,
@@ -434,6 +443,28 @@ export function createMainDashboardHandler(opts: MainDashboardOptions) {
         sendJson(res, 200, { setups });
         return;
       }
+      if (method === "GET" && path === "/api/setups/history") {
+        const symbol = url.searchParams.get("symbol") || undefined;
+        const outcome = url.searchParams.get("outcome") || undefined;
+        const status = url.searchParams.get("status") || undefined;
+        const fromRaw = url.searchParams.get("dateFrom");
+        const toRaw = url.searchParams.get("dateTo");
+        const parseDate = (v: string | null): Date | undefined => {
+          if (!v) return undefined;
+          const d = new Date(v);
+          return Number.isFinite(d.getTime()) ? d : undefined;
+        };
+        const limit = clampInt(url.searchParams.get("limit"), 100, 1, 500);
+        const offset = clampInt(url.searchParams.get("offset"), 0, 0, 100000);
+        const result = await dataDeps.listSetupHistory({
+          symbol, outcome, status,
+          dateFrom: parseDate(fromRaw),
+          dateTo: parseDate(toRaw),
+          limit, offset,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
       if (method === "GET" && path === "/api/improvement-candidates") {
         const kindRaw = url.searchParams.get("kind");
         const statusRaw = url.searchParams.get("status");
@@ -485,6 +516,15 @@ export function createMainDashboardHandler(opts: MainDashboardOptions) {
 
       if (method === "GET" && path === "/api/agent-scripts") {
         sendJson(res, 410, { error: "gone", message: "agent-scripts endpoint removed; use Claude Code session logs instead" });
+        return;
+      }
+      const summaryMatch = path.match(/^\/api\/setups\/(\d+)\/summary$/);
+      if (method === "GET" && summaryMatch) {
+        const id = Number(summaryMatch[1]);
+        if (!Number.isFinite(id) || id <= 0) { sendJson(res, 400, { error: "bad_setup_id" }); return; }
+        const summary = await dataDeps.getSetupSummary(id);
+        if (!summary) { sendJson(res, 404, { error: "not_found" }); return; }
+        sendJson(res, 200, { setupId: id, summary });
         return;
       }
       const rootCauseMatch = path.match(/^\/api\/setups\/(\d+)\/root-cause$/);

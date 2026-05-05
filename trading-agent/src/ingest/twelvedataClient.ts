@@ -65,6 +65,12 @@ async function callApi(params: Record<string, string>, cost: number): Promise<Ra
     url.searchParams.set("apikey", lease.apiKey);
     url.searchParams.set("format", "JSON");
     url.searchParams.set("order", "asc");
+    // CRITICAL: without this, TwelveData returns `datetime` strings in the
+    // account's default timezone (which can be anything, e.g. UTC+10). Our
+    // ingest layer appends "Z" and treats them as UTC, which silently
+    // ingests bars at wrong timestamps (off by the account's tz offset).
+    // Forcing UTC here pins both the request window and the response labels.
+    url.searchParams.set("timezone", "UTC");
 
     let res: Response;
     try {

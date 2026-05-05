@@ -120,3 +120,35 @@ export async function getCandles(symbol: string, tf: Timeframe, limit: number): 
     index: i,
   }));
 }
+
+/**
+ * Fetch candles strictly after `sinceExclusive` in ASCENDING order. Used by
+ * the lifecycle sweeper to walk every candle that has appeared between
+ * checkpoints (closes the gap where a wick between ticks would otherwise
+ * be missed by trigger / SL / TP detection). Pass `null` to get the most
+ * recent `limit` candles.
+ */
+export async function getCandlesSince(
+  symbol: string,
+  tf: Timeframe,
+  sinceExclusive: Date | null,
+  limit = 1000,
+): Promise<OHLC[]> {
+  const sql = sinceExclusive
+    ? "SELECT ts, open, high, low, close, volume FROM candles WHERE symbol=$1 AND tf=$2 AND ts > $3 ORDER BY ts ASC LIMIT $4"
+    : "SELECT ts, open, high, low, close, volume FROM candles WHERE symbol=$1 AND tf=$2 ORDER BY ts DESC LIMIT $3";
+  const args = sinceExclusive
+    ? [symbol, tf, sinceExclusive, limit]
+    : [symbol, tf, limit];
+  const { rows } = await getPool().query(sql, args);
+  const ordered = sinceExclusive ? rows : rows.reverse();
+  return ordered.map((r, i) => ({
+    open: Number(r.open),
+    high: Number(r.high),
+    low: Number(r.low),
+    close: Number(r.close),
+    volume: Number(r.volume),
+    timestamp: new Date(r.ts).toISOString(),
+    index: i,
+  }));
+}

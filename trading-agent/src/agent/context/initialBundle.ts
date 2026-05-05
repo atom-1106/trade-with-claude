@@ -127,6 +127,18 @@ export interface InitialBundle {
     name: string;
     riskPercent: number;
     maxOpenPositions?: number;
+    /** LLM-facing: explicit entry timeframe so the model doesn't have to infer. */
+    entryTimeframe?: string;
+    /** LLM-facing: HTF timeframes used for bias context. */
+    htfTimeframes?: string[];
+    /** LLM-facing: trading style hint (scalp | intraday | swing | position). */
+    style?: "scalp" | "intraday" | "swing" | "position";
+    /** LLM-facing: realistic hold-time window in minutes [min, max]. */
+    expectedHoldMinutes?: [number, number];
+    /** LLM-facing: profile-specific RR floor for armed setups. */
+    rrFloor?: number;
+    /** LLM-facing: default expiresAt horizon in hours. */
+    expiryHoursDefault?: number;
   };
   htfBias?: {
     bias: HTFContext["bias"];
@@ -185,6 +197,13 @@ export interface BuildBundleInput {
     name: string;
     riskPercent: number;
     maxOpenPositions?: number;
+    /** LLM-facing optional fields — see InitialBundle.profile. */
+    entryTimeframe?: string;
+    htfTimeframes?: string[];
+    style?: "scalp" | "intraday" | "swing" | "position";
+    expectedHoldMinutes?: [number, number];
+    rrFloor?: number;
+    expiryHoursDefault?: number;
   };
   htfContext?: HTFContext;
   /** Map of timeframe → tail candles already hydrated by the worker. */

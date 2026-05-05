@@ -286,6 +286,12 @@ export async function runSymbolTick(symbol: string): Promise<TickReport> {
               name: profile.name,
               riskPercent: 1.0,
               maxOpenPositions: 3,
+              entryTimeframe: profile.entryTimeframe,
+              htfTimeframes: profile.htfTimeframes,
+              style: profile.style,
+              expectedHoldMinutes: profile.expectedHoldMinutes,
+              rrFloor: profile.rrFloor,
+              expiryHoursDefault: profile.expiryHoursDefault,
             },
             htfContext,
             candlesByTf: {

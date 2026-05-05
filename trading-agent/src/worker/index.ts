@@ -26,6 +26,7 @@ import { start as startScheduler, stop as stopScheduler } from "./scheduler.js";
 import { startNotifier } from "./notifier.js";
 import { startOperatorServer, stopOperatorServer } from "./operator/server.js";
 import { createRealWorkerControl } from "./operator/control.js";
+import { startLifecycleSweeper, stopLifecycleSweeper } from "./lifecycleSweeper.js";
 import { log } from "../utils/log.js";
 
 async function main(): Promise<void> {
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
 
   await startNotifier();
   startScheduler();
+  startLifecycleSweeper();
 
   // Optional operator UI (env-flagged). Default off in CI/tests, default on
   // in long-running worker processes.
@@ -85,6 +87,7 @@ async function main(): Promise<void> {
   const shutdown = async (sig: string): Promise<void> => {
     log.info("shutdown signal", { sig });
     await stopScheduler();
+    stopLifecycleSweeper();
     if (opEnabled) {
       try { await stopOperatorServer(); } catch { /* swallow */ }
     }

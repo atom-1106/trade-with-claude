@@ -7,12 +7,29 @@
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const fmt = (s) => (s == null ? "—" : String(s));
+// Render timestamps in Indian Standard Time (UTC+05:30) for consistency
+// across operators in different browser timezones.
+const _IST_OFFSET_MIN = 330;
+const _padIst = (n) => (n < 10 ? "0" + n : "" + n);
 const fmtTs = (s) => {
-  try {
-    return new Date(s).toISOString().replace("T", " ").slice(0, 19);
-  } catch {
-    return s;
-  }
+  if (s == null || s === "") return "—";
+  const t = typeof s === "number" ? s : Date.parse(String(s));
+  if (!isFinite(t)) return String(s);
+  const d = new Date(t + _IST_OFFSET_MIN * 60000);
+  return (
+    d.getUTCFullYear() +
+    "-" +
+    _padIst(d.getUTCMonth() + 1) +
+    "-" +
+    _padIst(d.getUTCDate()) +
+    " " +
+    _padIst(d.getUTCHours()) +
+    ":" +
+    _padIst(d.getUTCMinutes()) +
+    ":" +
+    _padIst(d.getUTCSeconds()) +
+    " IST"
+  );
 };
 
 let activeId = null;

@@ -34,8 +34,17 @@ import type { OHLC } from "../types.js";
 
 export interface ReevaluateAtlasSetupsInput {
   symbol: string;
-  /** The freshest entry-TF candle. */
-  latestCandle: OHLC;
+  /**
+   * Sequence of entry-TF candles to walk in ASCENDING order. The sweeper
+   * passes everything since each setup's `payload.lastReevalTs` checkpoint
+   * (capped). For backwards-compat the per-tick caller may still pass a
+   * single freshest candle via `latestCandle`; if both are provided,
+   * `candles` wins.
+   */
+  candles?: OHLC[];
+  /** Legacy: the freshest entry-TF candle. Kept so existing tick.ts call
+   *  signatures continue to work; equivalent to `candles: [latestCandle]`. */
+  latestCandle?: OHLC;
   /** Current wall-clock; defaulted to `new Date()`. */
   now?: Date;
   /** Run id for log/event correlation. */
@@ -58,6 +67,7 @@ export interface ReevaluateAtlasSetupsResult {
 interface RawArmedRow {
   id: number;
   symbol: string;
+  ts: string | Date | null;
   payload: Record<string, unknown> | null;
 }
 
@@ -79,7 +89,7 @@ function realDeps(): ReevaluatorDeps {
   return {
     listActive: async (symbol) => {
       const { rows } = await getPool().query(
-        `SELECT id, symbol, payload
+        `SELECT id, symbol, ts, payload
            FROM setups
           WHERE symbol = $1
             AND payload->>'atlas' = 'true'
@@ -93,6 +103,7 @@ function realDeps(): ReevaluatorDeps {
       return rows.map((r: Record<string, unknown>) => ({
         id: r.id as number,
         symbol: r.symbol as string,
+        ts: (r.ts as string | Date | null) ?? null,
         payload: (r.payload as Record<string, unknown> | null) ?? null,
       }));
     },
@@ -157,6 +168,10 @@ export function evaluateTrigger(trigger: TriggerSpec, candle: OHLC, direction: "
 
 // ── Public entry ──────────────────────────────────────────────────────
 
+function tsMs(c: OHLC): number {
+  return Date.parse(c.timestamp);
+}
+
 export async function reevaluateAtlasSetups(
   input: ReevaluateAtlasSetupsInput,
 ): Promise<ReevaluateAtlasSetupsResult> {
@@ -168,6 +183,16 @@ export async function reevaluateAtlasSetups(
     expired: [],
     failed: [],
   };
+
+  // Normalise the candle sweep window — caller may pass either a sequence
+  // (preferred) or a single legacy `latestCandle`. Sequence is treated as
+  // ascending; we sort defensively.
+  const sweep: OHLC[] = (input.candles && input.candles.length
+    ? input.candles
+    : (input.latestCandle ? [input.latestCandle] : [])
+  ).slice().sort((a, b) => tsMs(a) - tsMs(b));
+  if (sweep.length === 0) return result;
+  const lastSweepTs = sweep[sweep.length - 1].timestamp;
 
   let rows: RawArmedRow[];
   try {
@@ -189,6 +214,24 @@ export async function reevaluateAtlasSetups(
         ? payload.clientSetupId
         : null;
 
+      // Per-setup checkpoint: skip candles already evaluated.
+      const lastReevalRaw = payload.lastReevalTs;
+      const lastReevalMs = typeof lastReevalRaw === "string"
+        ? Date.parse(lastReevalRaw) : 0;
+      // Floor at the setup's creation timestamp so a freshly-armed setup
+      // (no checkpoint yet) NEVER matches wicks that predate its own
+      // creation. Without this floor, a setup created at 16:58 could fire
+      // on a wick from 12:52 inside the 1000-candle sweep window.
+      const createdMs = row.ts == null ? 0
+        : (row.ts instanceof Date ? row.ts.getTime() : Date.parse(String(row.ts)));
+      const floorMs = Math.max(
+        Number.isFinite(lastReevalMs) ? lastReevalMs : 0,
+        Number.isFinite(createdMs) ? createdMs : 0,
+      );
+      const candidates = floorMs > 0
+        ? sweep.filter((c) => tsMs(c) > floorMs)
+        : sweep;
+
       // Expiry takes precedence over trigger so an expired-but-also-touched
       // setup is not marked as `triggered` retroactively.
       const expiresAtRaw = payload.expiresAt;
@@ -199,6 +242,7 @@ export async function reevaluateAtlasSetups(
             expired: true,
             expiredAt: now.toISOString(),
             expiredRunId: input.runId,
+            lastReevalTs: lastSweepTs,
           });
 
           // Phase 2.5a — lineage row for re-evaluator-driven expiry.
@@ -236,18 +280,38 @@ export async function reevaluateAtlasSetups(
         }
       }
 
-      // Trigger evaluation.
-      if (!isTriggerSpec(payload.trigger)) continue;
+      // Trigger evaluation — sequential walk; FIRST candle in the sweep
+      // window that satisfies the trigger wins. This closes the gap where
+      // a wick between ticks would be missed forever by the old single-
+      // candle path.
+      if (!isTriggerSpec(payload.trigger)) {
+        // Even with no trigger spec we still advance the checkpoint so we
+        // don't keep re-scanning the same window.
+        await deps.patchPayload(row.id, { lastReevalTs: lastSweepTs });
+        continue;
+      }
       const direction = payload.direction === "long" || payload.direction === "short"
         ? payload.direction
         : null;
 
-      if (evaluateTrigger(payload.trigger, input.latestCandle, direction)) {
+      let firedAt: OHLC | null = null;
+      for (const c of candidates) {
+        if (evaluateTrigger(payload.trigger, c, direction)) {
+          firedAt = c;
+          break;
+        }
+      }
+
+      if (firedAt) {
         await deps.patchPayload(row.id, {
           triggered: true,
-          triggeredAt: now.toISOString(),
-          triggerCandleTs: input.latestCandle.timestamp,
+          triggeredAt: firedAt.timestamp,
+          triggerCandleTs: firedAt.timestamp,
           triggerRunId: input.runId,
+          // Hand-off cursor for outcomeJob: SL/TP scan starts strictly
+          // AFTER the trigger candle.
+          lastOutcomeCheckTs: firedAt.timestamp,
+          lastReevalTs: lastSweepTs,
         });
 
         // Phase 2.5a — lineage row for re-evaluator-driven trigger fire.
@@ -261,8 +325,8 @@ export async function reevaluateAtlasSetups(
             clientSetupId,
             trigger: payload.trigger,
             direction,
-            triggerCandleTs: input.latestCandle.timestamp,
-            triggeredAt: now.toISOString(),
+            triggerCandleTs: firedAt.timestamp,
+            triggeredAt: firedAt.timestamp,
           },
         });
 
@@ -273,8 +337,8 @@ export async function reevaluateAtlasSetups(
             id: row.id,
             clientSetupId,
             symbol: row.symbol,
-            triggeredAt: now.toISOString(),
-            triggerCandleTs: input.latestCandle.timestamp,
+            triggeredAt: firedAt.timestamp,
+            triggerCandleTs: firedAt.timestamp,
           });
         } catch (pubErr) {
           log.warn("reevaluateAtlasSetups: publish triggered failed", {
@@ -284,6 +348,10 @@ export async function reevaluateAtlasSetups(
           });
         }
         result.triggered.push({ setupId: row.id, clientSetupId, kind: "triggered" });
+      } else {
+        // Did NOT trigger anywhere in the sweep window — advance the
+        // checkpoint so the next sweep is incremental.
+        await deps.patchPayload(row.id, { lastReevalTs: lastSweepTs });
       }
     } catch (err) {
       log.warn("reevaluateAtlasSetups: row failed", {

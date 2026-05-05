@@ -51,8 +51,31 @@
     if (d < 86400000) return Math.floor(d / 3600000) + "h ago";
     return Math.floor(d / 86400000) + "d ago";
   }
+  // Render timestamps in Indian Standard Time (UTC+05:30) so the
+  // operator UI matches the main dashboard regardless of browser TZ.
+  var IST_OFFSET_MIN_OP = 330;
+  function _padOp(n) {
+    return n < 10 ? "0" + n : "" + n;
+  }
   function isoOf(ts) {
-    return ts ? new Date(ts).toISOString() : "";
+    if (ts == null || ts === "") return "";
+    var t = typeof ts === "number" ? ts : Date.parse(String(ts));
+    if (!isFinite(t)) return "";
+    var d = new Date(t + IST_OFFSET_MIN_OP * 60000);
+    return (
+      d.getUTCFullYear() +
+      "-" +
+      _padOp(d.getUTCMonth() + 1) +
+      "-" +
+      _padOp(d.getUTCDate()) +
+      " " +
+      _padOp(d.getUTCHours()) +
+      ":" +
+      _padOp(d.getUTCMinutes()) +
+      ":" +
+      _padOp(d.getUTCSeconds()) +
+      " IST"
+    );
   }
 
   function verdictKind(v) {

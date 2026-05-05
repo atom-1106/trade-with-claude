@@ -37,12 +37,22 @@ export interface OpenSetupRow {
   entry: number | null;
   stop: number | null;
   target: number | null;
+  /** Setup creation timestamp (column `setups.ts`). Used as the absolute
+   *  floor when filtering outcome-scan candles so we never match wicks
+   *  that predate the setup itself. */
+  ts?: string | Date | null;
   payload: Record<string, unknown> | null;
 }
 
 export interface DetectOutcomesInput {
   symbol: string;
-  latestCandle: OHLC;
+  /** Sequence of entry-TF candles in ASCENDING order to sweep against
+   *  triggered_open setups. The lifecycle sweeper passes everything since
+   *  each setup's `payload.lastOutcomeCheckTs`. For backwards-compat the
+   *  per-tick caller may still pass a single freshest candle via
+   *  `latestCandle`; if both are provided, `candles` wins. */
+  candles?: OHLC[];
+  latestCandle?: OHLC;
   runId: string;
   now?: Date;
 }
@@ -68,6 +78,10 @@ export interface OutcomeJobDeps {
     id: number,
     cols: { outcome: Outcome; exitPrice: number; exitTs: Date; realizedR: number | null },
   ) => Promise<void>;
+  /** Patch payload server-side (jsonb concat). Used to advance the
+   *  per-setup `lastOutcomeCheckTs` checkpoint so re-runs are
+   *  incremental. */
+  patchPayload?: (id: number, patch: Record<string, unknown>) => Promise<void>;
 }
 
 let depsOverride: OutcomeJobDeps | null = null;
@@ -79,7 +93,7 @@ function realDeps(): OutcomeJobDeps {
   return {
     listTriggeredOpen: async (symbol) => {
       const { rows } = await getPool().query(
-        `SELECT id, symbol, direction, entry, stop, target, payload
+        `SELECT id, symbol, direction, entry, stop, target, ts, payload
            FROM setups
           WHERE symbol = $1
             AND status = 'triggered_open'
@@ -94,6 +108,7 @@ function realDeps(): OutcomeJobDeps {
         entry: (r.entry as number | null) ?? null,
         stop: (r.stop as number | null) ?? null,
         target: (r.target as number | null) ?? null,
+        ts: (r.ts as string | Date | null) ?? null,
         payload: (r.payload as Record<string, unknown> | null) ?? null,
       }));
     },
@@ -106,6 +121,14 @@ function realDeps(): OutcomeJobDeps {
                 realized_r  = $5
           WHERE id = $1`,
         [id, cols.outcome, cols.exitPrice, cols.exitTs, cols.realizedR],
+      );
+    },
+    patchPayload: async (id, patch) => {
+      await getPool().query(
+        `UPDATE setups
+            SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb
+          WHERE id = $1`,
+        [id, JSON.stringify(patch)],
       );
     },
   };
@@ -166,12 +189,25 @@ export function evaluateOutcome(
 
 // ── Public entry ───────────────────────────────────────────────────────
 
+function tsMs(c: OHLC): number {
+  return Date.parse(c.timestamp);
+}
+
 export async function detectOutcomes(
   input: DetectOutcomesInput,
 ): Promise<DetectOutcomesResult> {
   const deps = getDeps();
-  const now = input.now ?? new Date();
   const result: DetectOutcomesResult = { scanned: 0, closed: [], failed: [] };
+
+  // Normalise the sweep window — caller may pass a sequence (preferred)
+  // or a single freshest candle (legacy). Sweep is treated as ascending;
+  // we sort defensively.
+  const sweep: OHLC[] = (input.candles && input.candles.length
+    ? input.candles
+    : (input.latestCandle ? [input.latestCandle] : [])
+  ).slice().sort((a, b) => tsMs(a) - tsMs(b));
+  if (sweep.length === 0) return result;
+  const lastSweepTs = sweep[sweep.length - 1].timestamp;
 
   let rows: OpenSetupRow[];
   try {
@@ -188,15 +224,55 @@ export async function detectOutcomes(
 
   for (const row of rows) {
     try {
-      const out = evaluateOutcome(row, input.latestCandle);
-      if (!out) continue;
+      const payload = (row.payload ?? {}) as Record<string, unknown>;
+      const lastChkRaw = payload.lastOutcomeCheckTs;
+      const lastChkMs = typeof lastChkRaw === "string" ? Date.parse(lastChkRaw) : 0;
+      // Floor SL/TP scanning at the trigger candle timestamp (or setup
+      // creation as a backstop). Candles before the setup was triggered
+      // must NEVER count as exit candles, otherwise a stale checkpoint
+      // or fresh row would close the trade against a wick that occurred
+      // before the setup even existed.
+      const triggeredAtRaw = payload.triggeredAt ?? payload.triggerCandleTs;
+      const triggeredMs = typeof triggeredAtRaw === "string"
+        ? Date.parse(triggeredAtRaw) : 0;
+      const createdRaw = (row as { ts?: string | Date | null }).ts;
+      const createdMs = createdRaw == null ? 0
+        : (createdRaw instanceof Date ? createdRaw.getTime() : Date.parse(String(createdRaw)));
+      const floorMs = Math.max(
+        Number.isFinite(lastChkMs) ? lastChkMs : 0,
+        Number.isFinite(triggeredMs) ? triggeredMs : 0,
+        Number.isFinite(createdMs) ? createdMs : 0,
+      );
+      const candidates = floorMs > 0
+        ? sweep.filter((c) => tsMs(c) > floorMs)
+        : sweep;
 
+      let firedAt: OHLC | null = null;
+      let firedOutcome: EvaluateOutcomeOutput | null = null;
+      for (const c of candidates) {
+        const o = evaluateOutcome(row, c);
+        if (o) { firedAt = c; firedOutcome = o; break; }
+      }
+
+      if (!firedAt || !firedOutcome) {
+        // Nothing breached — advance checkpoint so subsequent sweeps stay
+        // incremental.
+        if (deps.patchPayload) {
+          await deps.patchPayload(row.id, { lastOutcomeCheckTs: lastSweepTs });
+        }
+        continue;
+      }
+
+      const exitTs = new Date(firedAt.timestamp);
       await deps.recordOutcome(row.id, {
-        outcome: out.outcome,
-        exitPrice: out.exitPrice,
-        exitTs: now,
-        realizedR: out.realizedR,
+        outcome: firedOutcome.outcome,
+        exitPrice: firedOutcome.exitPrice,
+        exitTs,
+        realizedR: firedOutcome.realizedR,
       });
+      if (deps.patchPayload) {
+        await deps.patchPayload(row.id, { lastOutcomeCheckTs: firedAt.timestamp });
+      }
 
       // Lineage append flips status → 'closed' inside the same DB
       // transaction (statusForEventKind('closed') === 'closed').
@@ -205,14 +281,14 @@ export async function detectOutcomes(
         eventKind: "closed",
         runId: input.runId,
         source: "outcome_job",
-        at: now,
+        at: exitTs,
         payload: {
           symbol: row.symbol,
-          outcome: out.outcome,
-          exitPrice: out.exitPrice,
-          exitTs: now.toISOString(),
-          realizedR: out.realizedR,
-          candleTs: input.latestCandle.timestamp,
+          outcome: firedOutcome.outcome,
+          exitPrice: firedOutcome.exitPrice,
+          exitTs: exitTs.toISOString(),
+          realizedR: firedOutcome.realizedR,
+          candleTs: firedAt.timestamp,
           entry: row.entry,
           stop: row.stop,
           target: row.target,
@@ -222,9 +298,9 @@ export async function detectOutcomes(
 
       result.closed.push({
         setupId: row.id,
-        outcome: out.outcome,
-        exitPrice: out.exitPrice,
-        realizedR: out.realizedR,
+        outcome: firedOutcome.outcome,
+        exitPrice: firedOutcome.exitPrice,
+        realizedR: firedOutcome.realizedR,
       });
     } catch (err) {
       log.warn("detectOutcomes: row failed", {

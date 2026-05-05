@@ -8,7 +8,7 @@
     "trading-agent-mcp": "dist/index.js"
   },
   "scripts": {
-    "build": "tsc && node -e \"const fs=require('fs');const path=require('path');for (const rel of ['worker/operator/dashboard.client.js','critic/triage/dashboard.client.js','dashboard/shell.client.js','critic/triage/dashboard.ts']) { const src='src/'+rel; const dst='dist/'+rel; fs.mkdirSync(path.dirname(dst),{recursive:true}); fs.copyFileSync(src,dst); }\"",
+    "build": "tsc && node -e \"const fs=require('fs');const path=require('path');for (const rel of ['worker/operator/dashboard.client.js','critic/triage/dashboard.client.js','dashboard/shell.client.js','critic/triage/dashboard.ts']) { const src='src/'+rel; const dst='dist/'+rel; fs.mkdirSync(path.dirname(dst),{recursive:true}); fs.copyFileSync(src,dst); } const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const s=path.join(d,e.name);if(e.isDirectory())walk(s);else if(!/[.](ts|tsx)$/.test(e.name)){const dst=s.replace(/^src/,'dist');fs.mkdirSync(path.dirname(dst),{recursive:true});fs.copyFileSync(s,dst);}}};walk('src');\"",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "worker:dev": "tsx src/worker/index.ts",

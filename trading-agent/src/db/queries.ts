@@ -642,6 +642,278 @@ export async function listClosedSetupsWithPostmortems(
 }
 
 
+// ── Setup summary + history (timeline header + History page) ──────────
+
+export interface SetupSummary {
+  id: number;
+  symbol: string;
+  status: string;
+  direction: string | null;
+  entry: number | null;
+  stop: number | null;
+  target: number | null;
+  rr: number | null;
+  /** Latest values after applying any payload mutations (falls back to
+   *  the columns above when no patches have been recorded). */
+  currentEntry: number | null;
+  currentStop: number | null;
+  currentTarget: number | null;
+  currentRR: number | null;
+  rationale: string | null;
+  trigger: Record<string, unknown> | null;
+  expiresAt: string | null;
+  armedAt: string | null;
+  triggeredAt: string | null;
+  closedAt: string | null;
+  outcome: string | null;
+  exitPrice: number | null;
+  realizedR: number | null;
+  eventCount: number;
+}
+
+/**
+ * One-row summary for the timeline header card. Joins setups +
+ * earliest/latest lineage timestamps + post-mortem outcome (if any).
+ * Returns null when the setup id does not exist.
+ */
+export async function getSetupSummary(setupId: number): Promise<SetupSummary | null> {
+  try {
+    const { rows } = await getPool().query(
+      `SELECT
+         s.id, s.symbol, s.status, s.direction,
+         s.entry, s.stop, s.target, s.rr,
+         s.outcome, s.exit_price, s.exit_ts, s.realized_r,
+         s.payload,
+         (SELECT MIN(at) FROM setup_lineage l WHERE l.setup_id = s.id AND l.event_kind = 'created')   AS armed_at,
+         (SELECT MIN(at) FROM setup_lineage l WHERE l.setup_id = s.id AND l.event_kind = 'triggered') AS triggered_at,
+         (SELECT MIN(at) FROM setup_lineage l WHERE l.setup_id = s.id AND l.event_kind IN ('closed','cancelled','expired')) AS closed_at,
+         (SELECT COUNT(*) FROM setup_lineage l WHERE l.setup_id = s.id) AS event_count
+       FROM setups s
+       WHERE s.id = $1`,
+      [setupId],
+    );
+    if (rows.length === 0) return null;
+    const r = rows[0] as Record<string, unknown>;
+    const payload = (r.payload as Record<string, unknown> | null) ?? {};
+    const lastMutation = (payload.lastMutation as Record<string, unknown> | undefined) ?? {};
+    const patch = (lastMutation.patch as Record<string, unknown> | undefined) ?? {};
+    const num = (v: unknown): number | null => {
+      if (v == null) return null;
+      const n = typeof v === "number" ? v : Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    const baseEntry  = num(r.entry);
+    const baseStop   = num(r.stop);
+    const baseTarget = num(r.target);
+    const baseRR     = num(r.rr);
+    const isoOrNull = (v: unknown): string | null => {
+      if (v == null) return null;
+      if (v instanceof Date) return v.toISOString();
+      const d = new Date(String(v));
+      return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+    };
+    return {
+      id: r.id as number,
+      symbol: r.symbol as string,
+      status: (r.status as string | null) ?? "armed",
+      direction: (r.direction as string | null) ?? null,
+      entry: baseEntry,
+      stop: baseStop,
+      target: baseTarget,
+      rr: baseRR,
+      currentEntry:  num(patch.entry)      ?? baseEntry,
+      currentStop:   num(patch.stopLoss)   ?? num(patch.stop)   ?? baseStop,
+      currentTarget: num(patch.takeProfit) ?? num(patch.target) ?? baseTarget,
+      currentRR:     num(patch.riskRewardR) ?? baseRR,
+      rationale: typeof payload.rationale === "string" ? (payload.rationale as string) : null,
+      trigger: (payload.trigger as Record<string, unknown> | null) ?? null,
+      expiresAt: typeof payload.expiresAt === "string" ? (payload.expiresAt as string) : null,
+      armedAt: isoOrNull(r.armed_at),
+      triggeredAt: isoOrNull(r.triggered_at),
+      closedAt: isoOrNull(r.closed_at) ?? isoOrNull(r.exit_ts),
+      outcome: (r.outcome as string | null) ?? null,
+      exitPrice: num(r.exit_price),
+      realizedR: num(r.realized_r),
+      eventCount: Number(r.event_count) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface SetupHistoryFilters {
+  symbol?: string;
+  outcome?: string; // tp_hit | sl_hit | expired | manual_close | invalidated
+  status?: string;  // armed | triggered_open | closed | cancelled | expired
+  dateFrom?: Date;
+  dateTo?: Date;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SetupHistorySummary {
+  total: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  expired: number;
+  cancelled: number;
+  invalidated: number;
+  open: number;
+  winRate: number | null;
+  avgRealizedR: number | null;
+  sumRealizedR: number;
+}
+
+export interface SetupHistoryRow {
+  id: number;
+  symbol: string;
+  direction: string | null;
+  status: string;
+  outcome: string | null;
+  entry: number | null;
+  stop: number | null;
+  target: number | null;
+  rr: number | null;
+  realizedR: number | null;
+  holdMinutes: number | null;
+  armedAt: string | null;
+  triggeredAt: string | null;
+  closedAt: string | null;
+}
+
+export interface SetupHistoryResult {
+  summary: SetupHistorySummary;
+  rows: SetupHistoryRow[];
+}
+
+/**
+ * Setup History page — flat list of setups with KPI summary header.
+ * Filters by symbol / outcome / status / date range. Date range applies
+ * to closedAt for closed setups, armedAt otherwise.
+ */
+export async function listSetupHistory(filters: SetupHistoryFilters = {}): Promise<SetupHistoryResult> {
+  const limit = Math.max(1, Math.min(500, Math.floor(filters.limit ?? 100) || 100));
+  const offset = Math.max(0, Math.floor(filters.offset ?? 0) || 0);
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (filters.symbol)  { args.push(filters.symbol);  where.push(`s.symbol = $${args.length}`); }
+  if (filters.outcome) { args.push(filters.outcome); where.push(`s.outcome = $${args.length}`); }
+  if (filters.status)  { args.push(filters.status);  where.push(`s.status = $${args.length}`); }
+  if (filters.dateFrom) {
+    args.push(filters.dateFrom);
+    where.push(`COALESCE(s.exit_ts, s.ts) >= $${args.length}`);
+  }
+  if (filters.dateTo) {
+    args.push(filters.dateTo);
+    where.push(`COALESCE(s.exit_ts, s.ts) <= $${args.length}`);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  try {
+    const summarySql = `
+      SELECT
+        COUNT(*)::int                                                       AS total,
+        COUNT(*) FILTER (WHERE s.outcome = 'tp_hit')::int                   AS wins,
+        COUNT(*) FILTER (WHERE s.outcome = 'sl_hit')::int                   AS losses,
+        COUNT(*) FILTER (WHERE s.outcome = 'manual_close' AND COALESCE(s.realized_r, 0) = 0)::int AS breakeven,
+        COUNT(*) FILTER (WHERE s.status  = 'expired')::int                  AS expired,
+        COUNT(*) FILTER (WHERE s.status  = 'cancelled')::int                AS cancelled,
+        COUNT(*) FILTER (WHERE s.outcome = 'invalidated')::int              AS invalidated,
+        COUNT(*) FILTER (WHERE s.status IN ('armed','triggered_open'))::int AS open,
+        AVG(s.realized_r) FILTER (WHERE s.realized_r IS NOT NULL)           AS avg_r,
+        COALESCE(SUM(s.realized_r), 0)::float8                              AS sum_r
+      FROM setups s
+      ${whereSql}
+    `;
+    const summaryRes = await getPool().query(summarySql, args);
+    const sr = summaryRes.rows[0] as Record<string, unknown>;
+    const total = Number(sr.total) || 0;
+    const wins = Number(sr.wins) || 0;
+    const losses = Number(sr.losses) || 0;
+    const decided = wins + losses;
+    const summary: SetupHistorySummary = {
+      total,
+      wins,
+      losses,
+      breakeven: Number(sr.breakeven) || 0,
+      expired: Number(sr.expired) || 0,
+      cancelled: Number(sr.cancelled) || 0,
+      invalidated: Number(sr.invalidated) || 0,
+      open: Number(sr.open) || 0,
+      winRate: decided > 0 ? wins / decided : null,
+      avgRealizedR: sr.avg_r == null ? null : Number(sr.avg_r),
+      sumRealizedR: Number(sr.sum_r) || 0,
+    };
+
+    const rowsArgs = args.slice();
+    rowsArgs.push(limit);
+    rowsArgs.push(offset);
+    const limitIdx = rowsArgs.length - 1;
+    const rowsSql = `
+      SELECT
+        s.id, s.symbol, s.direction, s.status, s.outcome,
+        s.entry, s.stop, s.target, s.rr, s.realized_r, s.exit_ts, s.ts,
+        (SELECT MIN(at) FROM setup_lineage l WHERE l.setup_id = s.id AND l.event_kind = 'created')   AS armed_at,
+        (SELECT MIN(at) FROM setup_lineage l WHERE l.setup_id = s.id AND l.event_kind = 'triggered') AS triggered_at,
+        (SELECT MIN(at) FROM setup_lineage l WHERE l.setup_id = s.id AND l.event_kind IN ('closed','cancelled','expired')) AS closed_at
+      FROM setups s
+      ${whereSql}
+      ORDER BY COALESCE(s.exit_ts, s.ts) DESC
+      LIMIT $${limitIdx}
+      OFFSET $${limitIdx + 1}
+    `;
+    const rowsRes = await getPool().query(rowsSql, rowsArgs);
+    const isoOrNull = (v: unknown): string | null => {
+      if (v == null) return null;
+      if (v instanceof Date) return v.toISOString();
+      const d = new Date(String(v));
+      return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+    };
+    const rows: SetupHistoryRow[] = rowsRes.rows.map((r: Record<string, unknown>) => {
+      const armedAt = isoOrNull(r.armed_at) ?? isoOrNull(r.ts);
+      const closedAt = isoOrNull(r.closed_at) ?? isoOrNull(r.exit_ts);
+      let holdMinutes: number | null = null;
+      const triggeredAt = isoOrNull(r.triggered_at);
+      if (triggeredAt && closedAt) {
+        const diffMs = Date.parse(closedAt) - Date.parse(triggeredAt);
+        if (Number.isFinite(diffMs) && diffMs >= 0) holdMinutes = Math.round(diffMs / 60000);
+      }
+      const num = (v: unknown): number | null => {
+        if (v == null) return null;
+        const n = typeof v === "number" ? v : Number(v);
+        return Number.isFinite(n) ? n : null;
+      };
+      return {
+        id: r.id as number,
+        symbol: r.symbol as string,
+        direction: (r.direction as string | null) ?? null,
+        status: (r.status as string | null) ?? "armed",
+        outcome: (r.outcome as string | null) ?? null,
+        entry: num(r.entry),
+        stop: num(r.stop),
+        target: num(r.target),
+        rr: num(r.rr),
+        realizedR: num(r.realized_r),
+        holdMinutes,
+        armedAt,
+        triggeredAt,
+        closedAt,
+      };
+    });
+
+    return { summary, rows };
+  } catch {
+    return {
+      summary: {
+        total: 0, wins: 0, losses: 0, breakeven: 0, expired: 0, cancelled: 0,
+        invalidated: 0, open: 0, winRate: null, avgRealizedR: null, sumRealizedR: 0,
+      },
+      rows: [],
+    };
+  }
+}
+
+
 /* ── Decision graphs ─────────────────────────────────────────────────── */
 
 import type { DecisionGraph } from "../workflow/decisionGraph.js";

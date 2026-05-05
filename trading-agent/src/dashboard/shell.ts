@@ -383,16 +383,58 @@ const _shellCss = `
         background:var(--panel);border:1px solid var(--line);color:var(--fg);
         padding:5px 10px;border-radius:4px;cursor:pointer}
   .atbtn:hover{border-color:var(--accent);color:var(--accent)}
-  .atrow{display:grid;grid-template-columns:80px 1fr 100px 80px 80px 110px;gap:10px;
+  .atrow{display:grid;grid-template-columns:60px minmax(280px,1fr) 110px 70px 160px 200px;gap:10px;
         padding:8px 12px;border:1px solid var(--line);border-radius:4px;background:var(--panel);
         margin-bottom:6px;font:11px ui-monospace,Consolas,monospace;color:var(--fg-dim);
-        align-items:center}
+        align-items:center;overflow:hidden}
+  .atrow > *{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* History rows have an extra column (entry/stop/tgt + hold) */
+  .atrow.hi-row{grid-template-columns:60px 130px 160px minmax(220px,1fr) 130px 80px 200px}
   .atrow b{color:var(--fg);font-weight:600}
   .atrow .at-tag{display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;
         background:var(--bg);border:1px solid var(--line);color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
   .atrow .at-tag.ok{color:var(--ok);border-color:rgba(126,215,165,.4)}
   .atrow .at-tag.crit{color:var(--crit);border-color:rgba(255,93,108,.4)}
   .atrow .at-tag.warn{color:var(--warn);border-color:rgba(255,209,102,.4)}
+  .atrow .at-tag.off{color:var(--muted);border-color:var(--line);opacity:.7}
+  .atrow .at-tag.muted{color:var(--muted);border-color:var(--line)}
+  .atrow .at-tag.info{color:var(--accent);border-color:rgba(120,180,255,.4)}
+  /* Setup Timeline cards */
+  .tlcard{border:1px solid var(--line);border-radius:6px;background:var(--panel);
+        padding:10px 14px;margin-bottom:10px;font:11px ui-monospace,Consolas,monospace;color:var(--fg-dim)}
+  .tlcard-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+  .tlcard-h .at-tag{display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;
+        background:var(--bg);border:1px solid var(--line);color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .tlcard-h .at-tag.ok{color:var(--ok);border-color:rgba(126,215,165,.4)}
+  .tlcard-h .at-tag.warn{color:var(--warn);border-color:rgba(255,209,102,.4)}
+  .tlcard-h .at-tag.off{color:var(--muted);opacity:.7}
+  .tlcard-h .at-tag.muted{color:var(--muted)}
+  .tlcard-h .at-tag.info{color:var(--accent);border-color:rgba(120,180,255,.4)}
+  .tlcard-v{font-weight:600;color:var(--fg)}
+  .tlcard-at{color:var(--muted)}
+  .tlcard-src{color:var(--muted);margin-left:auto;font-size:10px}
+  .tl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px;margin:6px 0}
+  .tl-kv{display:flex;justify-content:space-between;background:var(--bg);
+        border:1px solid var(--line);border-radius:3px;padding:3px 6px}
+  .tl-kv .tl-k{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.4px}
+  .tl-kv .tl-v{color:var(--fg);font-weight:600}
+  .tl-reason{margin-top:8px;border-left:2px solid var(--accent);padding:4px 10px;background:var(--bg)}
+  .tl-reason-h{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:2px}
+  .tl-reason-b{color:var(--fg);white-space:pre-wrap}
+  .tl-raw{margin-top:6px;color:var(--muted)}
+  .tl-raw summary{cursor:pointer;font-size:10px;text-transform:uppercase;letter-spacing:.4px}
+  .tl-raw pre{font-size:10px;background:var(--bg);border:1px solid var(--line);
+        border-radius:3px;padding:6px 8px;max-height:240px;overflow:auto;white-space:pre-wrap;margin:4px 0 0}
+  /* Setup History KPI tiles */
+  .hi-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-bottom:12px}
+  .hi-tile{background:var(--panel);border:1px solid var(--line);border-radius:6px;
+        padding:10px 12px;text-align:center}
+  .hi-tile-v{font-size:18px;font-weight:600;color:var(--fg);font-family:ui-monospace,Consolas,monospace}
+  .hi-tile-l{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;margin-top:2px}
+  .hi-tile.ok .hi-tile-v{color:var(--ok)}
+  .hi-tile.off .hi-tile-v{color:var(--crit)}
+  .hi-tile.warn .hi-tile-v{color:var(--warn)}
+  .hi-tile.info .hi-tile-v{color:var(--accent)}
   .tlrow{display:grid;grid-template-columns:50px 130px 140px 1fr;gap:10px;
         padding:8px 12px;border:1px solid var(--line);border-radius:4px;background:var(--panel);
         margin-bottom:6px;font:11px ui-monospace,Consolas,monospace;color:var(--fg-dim)}
@@ -459,6 +501,9 @@ const _htmlBody = `
       </a>
       <a href="#reviews" class="navitem" data-view="reviews">
         <span class="nico">◐</span><span class="nlbl">Setup Reviews</span>
+      </a>
+      <a href="#history" class="navitem" data-view="history">
+        <span class="nico">≡</span><span class="nlbl">Setup History</span>
       </a>
       <a href="#backlog" class="navitem" data-view="backlog">
         <span class="nico">★</span><span class="nlbl">Improvement Backlog</span>
@@ -645,6 +690,7 @@ const _htmlBody = `
           <button class="atbtn" id="tl-rootcause" type="button">Root cause</button>
           <span class="meta" id="tl-meta">Enter a setup ID</span>
         </div>
+        <div id="tl-summary"></div>
         <div id="tl-list">
           <div class="empty"><div class="ti">No setup loaded</div></div>
         </div>
@@ -670,6 +716,39 @@ const _htmlBody = `
         </div>
         <div id="rv-list">
           <div class="empty"><div class="ti">Loading reviews…</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="view" data-view="history">
+      <div class="atwrap">
+        <div class="atbar">
+          <span class="ti">Setup History</span>
+          <input id="hi-symbol" type="text" placeholder="symbol" style="width:90px" />
+          <select id="hi-outcome">
+            <option value="">All outcomes</option>
+            <option value="tp_hit">tp_hit</option>
+            <option value="sl_hit">sl_hit</option>
+            <option value="manual_close">manual_close</option>
+            <option value="invalidated">invalidated</option>
+          </select>
+          <select id="hi-status">
+            <option value="">All statuses</option>
+            <option value="armed">armed</option>
+            <option value="triggered_open">triggered_open</option>
+            <option value="closed">closed</option>
+            <option value="cancelled">cancelled</option>
+            <option value="expired">expired</option>
+          </select>
+          <input id="hi-from" type="date" title="From" />
+          <input id="hi-to" type="date" title="To" />
+          <button class="atbtn" id="hi-apply" type="button">Apply</button>
+          <button class="atbtn" id="hi-prev" type="button">‹ Prev</button>
+          <button class="atbtn" id="hi-next" type="button">Next ›</button>
+          <span class="meta" id="hi-meta">Loading…</span>
+        </div>
+        <div id="hi-summary"></div>
+        <div id="hi-list">
+          <div class="empty"><div class="ti">Loading history…</div></div>
         </div>
       </div>
     </div>
