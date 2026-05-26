@@ -56,7 +56,14 @@ import {
   type ImprovementCandidateStatus,
   type ListImprovementCandidatesInput,
   type UpsertImprovementCandidateStateInput,
+  listSymbolProfiles,
+  createSymbolProfile,
+  updateSymbolProfile,
+  deleteSymbolProfile,
+  activateSymbolProfile,
 } from "../db/queries.js";
+import { writeOverlay as dbWriteOverlay } from "../config/dbStore.js";
+import { getRedis, k as redisKeys } from "../db/redis.js";
 import {
   buildRootCauseSynthesis as defaultBuildRootCauseSynthesis,
   type RootCauseSynthesis,
@@ -465,6 +472,47 @@ export function createMainDashboardHandler(opts: MainDashboardOptions) {
         sendJson(res, 200, result);
         return;
       }
+      // ── /api/setups/rejections ────────────────────────────────────────
+      // Atlas v2.5 — recent armed-setup rejections from the persistence
+      // guardrails (RR floor, duplicate direction, noise stop, insert
+      // errors). Surfaces silent failures that previously only appeared
+      // in worker.err.log. Read-only LRANGE of the Redis ring buffer.
+      // Optional `limit` (1..200, default 50) and `reason` filter.
+      if (method === "GET" && path === "/api/setups/rejections") {
+        try {
+          const limit = clampInt(url.searchParams.get("limit"), 50, 1, 200);
+          const reasonFilter = url.searchParams.get("reason") || undefined;
+          const r = getRedis();
+          const raw = await r.lrange(redisKeys.setupRejectionsRecent, 0, limit * 4 - 1);
+          const sinceMs = (() => {
+            const v = url.searchParams.get("sinceMs");
+            const n = v ? Number.parseInt(v, 10) : NaN;
+            return Number.isFinite(n) && n > 0 ? Date.now() - n : 0;
+          })();
+          const items: Array<Record<string, unknown>> = [];
+          const counts: Record<string, number> = {};
+          for (const s of raw) {
+            try {
+              const o = JSON.parse(s) as Record<string, unknown>;
+              const tsMs = typeof o.ts === "string" ? Date.parse(o.ts) : 0;
+              if (sinceMs && tsMs && tsMs < sinceMs) continue;
+              if (reasonFilter && o.reason !== reasonFilter) continue;
+              const reason = String(o.reason ?? "unknown");
+              counts[reason] = (counts[reason] ?? 0) + 1;
+              if (items.length < limit) items.push(o);
+            } catch {
+              // ignore malformed entries
+            }
+          }
+          sendJson(res, 200, { items, counts, total: raw.length });
+        } catch (e) {
+          sendJson(res, 500, {
+            error: "rejections_read_failed",
+            message: e instanceof Error ? e.message : String(e),
+          });
+        }
+        return;
+      }
       if (method === "GET" && path === "/api/improvement-candidates") {
         const kindRaw = url.searchParams.get("kind");
         const statusRaw = url.searchParams.get("status");
@@ -558,6 +606,99 @@ export function createMainDashboardHandler(opts: MainDashboardOptions) {
           ts: Date.now(),
         });
         return;
+      }
+
+      // ── Symbol Profiles ──────────────────────────────────────────────
+      // Named watchlists managed from the Config tab. Activating a profile
+      // writes its CSV to app_config.SYMBOLS (via the same writeOverlay
+      // pipeline used by the Config tab) and restarts the worker so the
+      // new symbol list takes effect immediately.
+      if (path === "/api/symbol-profiles" && method === "GET") {
+        try {
+          const profiles = await listSymbolProfiles();
+          sendJson(res, 200, { profiles });
+        } catch (e) {
+          sendJson(res, 500, { error: "db_error", message: e instanceof Error ? e.message : String(e) });
+        }
+        return;
+      }
+      if (path === "/api/symbol-profiles" && method === "POST") {
+        try {
+          const raw = await readBody(req);
+          const body = raw ? JSON.parse(raw) : {};
+          const name = String(body.name ?? "");
+          const symbols = String(body.symbols ?? "");
+          const profile = await createSymbolProfile(name, symbols);
+          sendJson(res, 200, { profile });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          const status = /name_required|symbols_required|duplicate|unique/i.test(msg) ? 400 : 500;
+          sendJson(res, status, { error: "create_failed", message: msg });
+        }
+        return;
+      }
+      const spcMatch = path.match(/^\/api\/symbol-profiles\/(\d+)(?:\/(activate))?$/);
+      if (spcMatch) {
+        const id = Number(spcMatch[1]);
+        const action = spcMatch[2];
+        if (action === "activate" && method === "POST") {
+          try {
+            const profile = await activateSymbolProfile(id);
+            if (!profile) { sendJson(res, 404, { error: "not_found" }); return; }
+            // Push the new symbol list into app_config so the worker's 2s
+            // config cache picks it up. Same actor string the dashboard
+            // uses for direct edits, so the audit log reads naturally.
+            await dbWriteOverlay("SYMBOLS", profile.symbols, "dashboard:symbol-profile");
+            // Restart the worker so the new SYMBOLS list takes effect now
+            // instead of on the next 5-min tick. Critic is unaffected.
+            let restarted = false;
+            let restartError: string | undefined;
+            if (supervisor) {
+              try { await supervisor.restart("worker"); restarted = true; }
+              catch (e) { restartError = e instanceof Error ? e.message : String(e); }
+            }
+            sendJson(res, 200, { ok: true, profile, restarted, restartError });
+          } catch (e) {
+            sendJson(res, 500, { error: "activate_failed", message: e instanceof Error ? e.message : String(e) });
+          }
+          return;
+        }
+        if (!action && method === "PATCH") {
+          try {
+            const raw = await readBody(req);
+            const body = raw ? JSON.parse(raw) : {};
+            const patch: { name?: string; symbols?: string } = {};
+            if (typeof body.name === "string") patch.name = body.name;
+            if (typeof body.symbols === "string") patch.symbols = body.symbols;
+            const profile = await updateSymbolProfile(id, patch);
+            if (!profile) { sendJson(res, 404, { error: "not_found" }); return; }
+            // If we just edited the currently-active profile's symbol list,
+            // mirror the change into app_config.SYMBOLS so the live worker
+            // tracks it. Worker restart is intentionally NOT triggered here
+            // — operators can hit Activate again for an immediate reload.
+            let symbolsApplied = false;
+            if (profile.isActive && patch.symbols !== undefined) {
+              await dbWriteOverlay("SYMBOLS", profile.symbols, "dashboard:symbol-profile");
+              symbolsApplied = true;
+            }
+            sendJson(res, 200, { profile, symbolsApplied });
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            const status = /name_required|symbols_required|duplicate|unique/i.test(msg) ? 400 : 500;
+            sendJson(res, status, { error: "update_failed", message: msg });
+          }
+          return;
+        }
+        if (!action && method === "DELETE") {
+          try {
+            const ok = await deleteSymbolProfile(id);
+            if (!ok) { sendJson(res, 404, { error: "not_found" }); return; }
+            sendJson(res, 200, { ok: true });
+          } catch (e) {
+            sendJson(res, 500, { error: "delete_failed", message: e instanceof Error ? e.message : String(e) });
+          }
+          return;
+        }
       }
 
       // Proxy TwelveData key-pool endpoints to the operator server so the

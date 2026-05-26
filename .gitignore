@@ -57,3 +57,29 @@ Thumbs.db
 
 # Bun
 bun.lockb
+
+# Per-tick Claude Code working folders (one per agent invocation)
+agent-scripts/
+
+# Runtime PID files
+*.pid
+trading-agent/.worker.pid
+
+# Stray Docker/Podman machine metadata accidentally created in repo root
+/contexts/
+
+# Ad-hoc scratch dumps (daily/today/postmortem one-off prints)
+trading-agent/.daily-*.txt
+trading-agent/.today-*.txt
+trading-agent/tmp-*.json
+trading-agent/tmp-*.cjs
+trading-agent/tmp-*.out
+trading-agent/tmp-postmortems.json
+
+# SQL/JS scratch folder (ad-hoc backfill snippets, not real migrations)
+trading-agent/tmp/
+
+# Diagnostic scratch in graphiti-projector (leading-underscore convention)
+trading-agent/graphiti-projector/_*.py
+trading-agent/graphiti-projector/_*.txt
+

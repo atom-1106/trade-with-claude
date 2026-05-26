@@ -115,16 +115,15 @@ describe("applySetupMutations", () => {
     expect(typeof payloadPatch.cancelledAt).toBe("string");
   });
 
-  it("update action carries trigger + expiresAt patch into payload", async () => {
+  it("update action carries expiresAt patch into payload", async () => {
     const env = makeEnvelope([
       {
         targetId: "atlas-1",
         action: "update",
         patch: {
-          trigger: { type: "close_above", level: 1.108 },
           expiresAt: "2026-06-01T00:00:00.000Z",
         },
-        reason: "Shift trigger after sweep",
+        reason: "Extend expiry after consolidation",
       },
     ]);
     await applySetupMutations({
@@ -133,7 +132,7 @@ describe("applySetupMutations", () => {
     expect(updateCalls).toHaveLength(1);
     const { cols, payloadPatch } = updateCalls[0];
     expect(cols).toEqual({});
-    expect(payloadPatch.trigger).toEqual({ type: "close_above", level: 1.108 });
+    expect(payloadPatch.trigger).toBeUndefined();
     expect(payloadPatch.expiresAt).toBe("2026-06-01T00:00:00.000Z");
   });
 

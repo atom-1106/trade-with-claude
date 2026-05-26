@@ -20,12 +20,18 @@ import type { OHLC, Timeframe } from "../../types.js";
 import type { HTFContext } from "../../workflow/htfContext.js";
 import { identifySwingPoints } from "../../tools/structure/identifySwingPoints.js";
 import type {
+  RecentRejection,
+  RrCeilingByZone,
+} from "../../worker/rrSupport.js";
+import type {
   AccountState,
   BreakerState,
   EvidenceRef,
   PipelineResultSummary,
   PrecomputedRisk,
 } from "../../prompts/tradingAgent.user.js";
+import type { MarketContextBlock } from "./marketContextBlock.js";
+export type { MarketContextBlock } from "./marketContextBlock.js";
 
 /** Tag for the layer a candle slice belongs to. */
 export type BundleTfLayer = "HTF" | "MTF" | "LTF";
@@ -48,6 +54,10 @@ export interface RecentSetupRef {
   direction: "long" | "short";
   grade: string | null;
   outcome: "won" | "lost" | "expired" | "pending" | "cancelled" | null;
+  /** Optional raw lifecycle status (armed/triggered_open/closed/expired/cancelled). Helps the LLM distinguish closed from open without re-deriving from outcome. */
+  status?: string;
+  /** Optional clientSetupId so the LLM can cross-reference this against narrative it may produce. */
+  clientSetupId?: string | null;
 }
 
 /**
@@ -71,6 +81,34 @@ export interface ActiveWatchlistSetup {
   trigger: unknown;
   expiresAt: string | null;
   rationale: string | null;
+  /**
+   * T15 (2026-05-21) — live status projection.
+   * T19 (2026-05-22) — gated on actual fill: in-trade metrics
+   * (`unrealizedR`/`mfeR`/`maeR`/`pctToTarget`/`breached.target`) are
+   * forced to 0/null when `triggered === false`. Armed rows expose
+   * `distanceToEntryR` + `entrySideTouched` so the LLM can reason
+   * about pre-fill state without being told the pending order is in
+   * profit.
+   */
+  liveStatus?: {
+    triggered: boolean;
+    currentSpot: number;
+    distanceToEntryR: number;
+    entrySideTouched: boolean;
+    unrealizedR: number;
+    mfeR: number;
+    maeR: number;
+    barsSinceArm: number;
+    pctToStop: number;
+    pctToTarget: number | null;
+    breached: { stop: boolean; target: boolean };
+    staleness: "fresh" | "aging" | "stale";
+    ageMinutes: number;
+    /** P0.2 #5: (current_sl - entry) * dirSign / entryRiskDistance.
+     *  >0 means trail has locked in profit; 0 when not triggered.
+     *  Distinct from `unrealizedR` — never overload onto realized_r. */
+    trailLockedR: number;
+  } | null;
 }
 
 export interface PanicFloor {
@@ -82,6 +120,26 @@ export interface PanicFloor {
   breakers: BreakerState[];
   /** Computed risk parameters (entry/SL/TP/sizing) the model may adopt verbatim. */
   risk: PrecomputedRisk;
+}
+
+/**
+ * Daily-review (2026-05-16): per-symbol mistake-class history.
+ * Sourced from setup_postmortems.mistakes_json over a recent window.
+ * The agent reads `recurringMistakes[]` to know its own loss patterns
+ * on this symbol — so it can self-filter rather than be hard-blocked.
+ */
+export interface RecurringMistakeStat {
+  class: string;
+  losses: number;
+  wins: number;
+  netR: number;
+  lastSeen: string;
+}
+export interface SelfHistory {
+  /** Lookback window in days used to compute the stats. */
+  windowDays: number;
+  /** Top recurring mistake classes for this symbol, occurrence DESC. */
+  recurringMistakes: RecurringMistakeStat[];
 }
 
 /**
@@ -166,6 +224,42 @@ export interface InitialBundle {
   recentSetups: RecentSetupRef[];
   /** Phase 2.5a: still-in-play atlas setups for this symbol (status-filtered). */
   activeWatchlist: ActiveWatchlistSetup[];
+  /** R1 (2026-05-14): last-N rejections from the persistence guards so the
+   *  LLM stops repeating the same low-RR / tight-stop / wrong-direction
+   *  geometry tick after tick. Sourced from Redis ring buffer
+   *  `setup_rejections:recent`, filtered to this symbol. */
+  recentRejections?: RecentRejection[];
+  /** R2 (2026-05-14): per-zone maximum-achievable RR pre-computed from
+   *  the evidence pool + HTF swings. The LLM should pick a zone whose
+   *  `rrCeiling >= profile.rrFloor` rather than discovering the math at
+   *  arming time. */
+  rrCeilingByZone?: RrCeilingByZone[];
+  /** R6 (2026-05-14): the session-adjusted MIN_RR floor the persistence
+   *  layer will actually enforce this tick (may differ from
+   *  `cfg.MIN_RR` during high-volume sessions). The LLM should treat
+   *  this — not `profile.rrFloor` — as the hard reject threshold. */
+  effectiveMinRr?: number;
+  /** R7 (2026-05-14): the *best structural RR ceiling* across all
+   *  pre-computed `rrCeilingByZone[]`. When < `effectiveMinRr` the gate
+   *  uses an adaptive floor (down to `absoluteRrFloor`) and applies
+   *  proportional sizing — the LLM should arm at the ceiling rather
+   *  than abort. `null` when the bundle has no zones. */
+  structuralRrCeiling?: number | null;
+  /** R7 (2026-05-14): hard absolute RR floor — below this, the gate
+   *  always rejects no matter how thin the structural ceiling is. The
+   *  LLM should stand aside (return empty arrays) when the structural
+   *  ceiling falls beneath this value. */
+  absoluteRrFloor?: number;
+  /** Daily-review (2026-05-16): per-symbol mistake-class history so the
+   *  agent can self-filter the patterns it has historically lost on
+   *  instead of being hard-blocked at the persistence layer. */
+  selfHistory?: SelfHistory;
+  /** Pre-trade situational awareness (2026-05-16): session phase, daily
+   *  range usage, HTF range premium/discount, key institutional levels,
+   *  liquidity-pool map, momentum (RSI/VWAP), and today's session P&L on
+   *  this symbol. The agent is expected to consult these BEFORE arming
+   *  any setup. See marketContextBlock.ts. */
+  marketContext?: MarketContextBlock;
   /** Truthy when trimBundleForBudget removed entries to fit a token budget. */
   trimmed: boolean;
   /** Notes about what was dropped during trimming, in order of removal. */
@@ -219,6 +313,20 @@ export interface BuildBundleInput {
    *  exposes no `volatility` field and the persistence guardrail is
    *  bypassed (legacy fallback). */
   volatility?: VolatilityBlock;
+  /** R1 — recent rejections for this symbol (already symbol-filtered). */
+  recentRejections?: RecentRejection[];
+  /** R2 — pre-computed per-zone RR ceilings. */
+  rrCeilingByZone?: RrCeilingByZone[];
+  /** R6 — session-adjusted MIN_RR enforced by the persistence layer. */
+  effectiveMinRr?: number;
+  /** R7 — best structural RR ceiling across all evidence zones. */
+  structuralRrCeiling?: number | null;
+  /** R7 — absolute floor below which we never trade. */
+  absoluteRrFloor?: number;
+  /** Self-history block (2026-05-16) — see InitialBundle.selfHistory. */
+  selfHistory?: SelfHistory;
+  /** Pre-trade market context block (2026-05-16) — see InitialBundle.marketContext. */
+  marketContext?: MarketContextBlock;
 }
 
 /** Pretty-stable timeframe ordering for layer slices. */
@@ -310,6 +418,13 @@ export function buildInitialBundle(input: BuildBundleInput): InitialBundle {
     evidence: input.evidence,
     recentSetups: input.recentSetups ?? [],
     activeWatchlist: input.activeWatchlist ?? [],
+    recentRejections: input.recentRejections ?? [],
+    rrCeilingByZone: input.rrCeilingByZone ?? [],
+    effectiveMinRr: input.effectiveMinRr,
+    structuralRrCeiling: input.structuralRrCeiling ?? null,
+    absoluteRrFloor: input.absoluteRrFloor,
+    selfHistory: input.selfHistory,
+    marketContext: input.marketContext,
     trimmed: false,
     trimNotes: [],
   };

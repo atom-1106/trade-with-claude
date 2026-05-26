@@ -292,3 +292,189 @@ describe("worker/notifier formatters", () => {
     expect(out.embeds[0].description).toBe("deterministic blurb");
   });
 });
+
+// ── Verbose mode (NOTIFY_VERBOSE=true) ───────────────────────────────
+describe("worker/notifier verbose mode", () => {
+  let fetchCalls: Array<{ url: string; body: string }> = [];
+
+  const mkActive = () => ([
+    {
+      id: 7, symbol: "EUR/USD", ts: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+      status: "armed", direction: "long", grade: "A",
+      entry: 1.08500, stop: 1.08250, target: 1.08900, rr: 1.92,
+      last_event_kind: null, last_event_at: null,
+    },
+    {
+      id: 8, symbol: "GBP/USD", ts: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
+      status: "armed", direction: "short", grade: "B",
+      entry: 1.26100, stop: 1.26350, target: 1.25600, rr: 2.00,
+      last_event_kind: null, last_event_at: null,
+    },
+  ] as never);
+
+  beforeEach(() => {
+    process.env.TWELVEDATA_API_KEY = "demo";
+    delete process.env.WEBHOOK_URL;
+    delete process.env.DISCORD_WEBHOOK_URL;
+    process.env.TELEGRAM_BOT_TOKEN = "999:ZZZ";
+    process.env.TELEGRAM_CHAT_ID = "555";
+    process.env.NOTIFY_VERBOSE = "true";
+    process.env.WEBHOOK_MIN_GRADE = "A";
+    _resetConfig();
+    subscribed = null;
+    handler = null;
+    fetchCalls = [];
+    vi.resetModules();
+    vi.stubGlobal("fetch", async (url: string, init: { body: string }) => {
+      fetchCalls.push({ url, body: init.body });
+      return new Response("", { status: 200 });
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    delete process.env.TELEGRAM_CHAT_ID;
+    delete process.env.NOTIFY_VERBOSE;
+  });
+
+  it("delivers armed events with Changed + Active Watchlist sections", async () => {
+    const { startNotifier } = await import("../src/worker/notifier.js");
+    await startNotifier({ listActiveWatchlist: async () => mkActive() });
+    await handler!("setups", JSON.stringify({
+      kind: "armed", id: 7, symbol: "EUR/USD", direction: "long", grade: "A",
+      entry: 1.08500, stop: 1.08250, target: 1.08900, rr: 1.92,
+    }));
+    expect(fetchCalls).toHaveLength(1);
+    const body = JSON.parse(fetchCalls[0].body);
+    expect(body.parse_mode).toBe("HTML");
+    expect(body.text).toContain("ARMED");
+    expect(body.text).toContain("EUR/USD");
+    expect(body.text).toContain("#7");
+    expect(body.text).toContain("Changed");
+    expect(body.text).toContain("E ");
+    expect(body.text).toContain("Waiting");
+    expect(body.text).toContain("Triggered");
+    expect(body.text).toContain("GBP/USD");
+  });
+
+  it("renders before \u2192 after diff with pip annotation for mutated events", async () => {
+    const { startNotifier } = await import("../src/worker/notifier.js");
+    await startNotifier({ listActiveWatchlist: async () => mkActive() });
+    await handler!("setups", JSON.stringify({
+      kind: "mutated", id: 7, symbol: "EUR/USD", direction: "long",
+      action: "update", reason: "tighten stop after impulse",
+      patch: { stopLoss: 1.08300 },
+      prePatch: { entry: 1.08500, stop: 1.08200, target: 1.08900, rr: 1.80 },
+    }));
+    expect(fetchCalls).toHaveLength(1);
+    const body = JSON.parse(fetchCalls[0].body);
+    expect(body.text).toContain("MUTATED");
+    expect(body.text).toContain("1.08200 \u2192 1.08300");
+    expect(body.text).toMatch(/\+10p\)/); // 100 pip multiplier \u00d7 0.001 = 10 pips
+    expect(body.text).toContain("tighten stop after impulse");
+  });
+
+  it("ignores grade filter \u2014 sends C-graded armed event in verbose mode", async () => {
+    const { startNotifier } = await import("../src/worker/notifier.js");
+    await startNotifier({ listActiveWatchlist: async () => mkActive() });
+    await handler!("setups", JSON.stringify({
+      kind: "armed", id: 7, symbol: "EUR/USD", direction: "long", grade: "C",
+      entry: 1.08500, stop: 1.08250, target: 1.08900, rr: 1.92,
+    }));
+    expect(fetchCalls).toHaveLength(1); // verbose ignores WEBHOOK_MIN_GRADE
+    expect(JSON.parse(fetchCalls[0].body).text).toContain("(C/LONG)");
+  });
+
+  it("renders expired events as a single line + active watchlist", async () => {
+    const { startNotifier } = await import("../src/worker/notifier.js");
+    await startNotifier({ listActiveWatchlist: async () => mkActive() });
+    await handler!("setups", JSON.stringify({
+      kind: "expired", id: 7, symbol: "EUR/USD",
+    }));
+    expect(fetchCalls).toHaveLength(1);
+    const body = JSON.parse(fetchCalls[0].body);
+    expect(body.text).toContain("EXPIRED");
+    expect(body.text).toContain("setup expired");
+    expect(body.text).toContain("Waiting");
+    expect(body.text).toContain("Triggered");
+  });
+
+  it("escapes HTML special chars in symbol/reason to prevent Telegram parse errors", async () => {
+    const { startNotifier } = await import("../src/worker/notifier.js");
+    await startNotifier({ listActiveWatchlist: async () => mkActive() });
+    await handler!("setups", JSON.stringify({
+      kind: "mutated", id: 7, symbol: "EUR/USD", direction: "long",
+      action: "update", reason: "<script>alert(1)</script>",
+      patch: { stopLoss: 1.08300 },
+      prePatch: { entry: 1.08500, stop: 1.08200, target: 1.08900, rr: 1.80 },
+    }));
+    const body = JSON.parse(fetchCalls[0].body);
+    expect(body.text).not.toContain("<script>");
+    expect(body.text).toContain("&lt;script&gt;");
+  });
+
+  it("does not crash when active watchlist fetch fails", async () => {
+    const { startNotifier } = await import("../src/worker/notifier.js");
+    await startNotifier({ listActiveWatchlist: async () => { throw new Error("db down"); } });
+    await handler!("setups", JSON.stringify({
+      kind: "armed", id: 7, symbol: "EUR/USD", direction: "long", grade: "A",
+      entry: 1.08500, stop: 1.08250, target: 1.08900, rr: 1.92,
+    }));
+    expect(fetchCalls).toHaveLength(1);
+    expect(JSON.parse(fetchCalls[0].body).text).toContain("watchlist empty");
+  });
+
+  it("NOTIFY_VERBOSE=false preserves legacy quiet behaviour", async () => {
+    process.env.NOTIFY_VERBOSE = "false";
+    _resetConfig();
+    vi.resetModules();
+    const { startNotifier } = await import("../src/worker/notifier.js");
+    await startNotifier({ listActiveWatchlist: async () => mkActive() });
+    // C grade should be filtered out under default min=A
+    await handler!("setups", JSON.stringify({
+      kind: "armed", id: 7, symbol: "EUR/USD", direction: "long", grade: "C",
+      entry: 1.08500, stop: 1.08250, target: 1.08900, rr: 1.92,
+    }));
+    expect(fetchCalls).toHaveLength(0);
+    // A grade should go through, using legacy Markdown path (parse_mode=Markdown)
+    await handler!("setups", JSON.stringify({
+      kind: "armed", id: 7, symbol: "EUR/USD", direction: "long", grade: "A",
+      entry: 1.08500, stop: 1.08250, target: 1.08900, rr: 1.92,
+    }));
+    expect(fetchCalls).toHaveLength(1);
+    expect(JSON.parse(fetchCalls[0].body).parse_mode).toBe("Markdown");
+  });
+});
+
+describe("worker/notifier helpers", () => {
+  it("buildActiveWatchlistTable renders card layout and reports empty state", async () => {
+    const { buildActiveWatchlistTable } = await import("../src/worker/notifier.js");
+    expect(buildActiveWatchlistTable([])).toContain("watchlist empty");
+    const table = buildActiveWatchlistTable([{
+      id: 1, symbol: "USD/JPY", ts: new Date().toISOString(),
+      status: "armed", direction: "long", grade: "A+",
+      entry: 154.25, stop: 154.08, target: 154.62, rr: 2.18,
+      last_event_kind: null, last_event_at: null,
+    }] as never);
+    expect(table).toContain("USD/JPY");
+    expect(table).toContain("A+");
+    expect(table).toContain("E  154.25");
+    expect(table).toContain("SL 154.08");
+    expect(table).toContain("TP 154.62");
+    expect(table).toContain("RR 2.18");
+    // Bordered box: must contain corner + horizontal box-drawing chars.
+    expect(table).toMatch(/[\u250C\u2510\u2514\u2518]/);
+    expect(table).toContain("\u2502"); // vertical bar
+  });
+
+  it("buildVerboseTelegramHtml derives grade from active watchlist when event lacks it", async () => {
+    const { buildVerboseTelegramHtml } = await import("../src/worker/notifier.js");
+    const html = buildVerboseTelegramHtml(
+      { kind: "mutated", id: 42, symbol: "EUR/USD", direction: "long", action: "update", patch: { stopLoss: 1.085 }, prePatch: { entry: 1.087, stop: 1.084, target: 1.090, rr: 1.5 } } as never,
+      [{ id: 42, symbol: "EUR/USD", ts: new Date().toISOString(), status: "armed", direction: "long", grade: "A+", entry: 1.087, stop: 1.085, target: 1.090, rr: 1.67, last_event_kind: null, last_event_at: null }] as never,
+    );
+    expect(html).toContain("(A+/LONG)");
+  });
+});
+

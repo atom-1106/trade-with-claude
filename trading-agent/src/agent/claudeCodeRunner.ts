@@ -32,9 +32,8 @@ import {
   parseAgentEnvelope,
 } from "./contracts/agentEnvelope.js";
 import {
-  ATLAS_V2_SYSTEM_PROMPT,
-  PROMPT_VERSION,
-} from "./prompts/atlas.system.v2.js";
+  selectAtlasPrompt,
+} from "./prompts/atlas.system.js";
 import {
   approximateBundleBytes,
   type InitialBundle,
@@ -45,7 +44,7 @@ import {
   type RunnerTotals,
 } from "./runnerTypes.js";
 import type { AgentTraceEmitter } from "./trace/events.js";
-import { loadConfig } from "../config/env.js";
+import { loadConfig, resolveSetupInterface } from "../config/env.js";
 import { log } from "../utils/log.js";
 
 // ── Types ─────────────────────────────────────────────────────────────
@@ -286,7 +285,16 @@ function parseStreamJsonResult(stdout: string): ClaudeJsonResult {
 // ── Helpers ───────────────────────────────────────────────────────────
 
 function blankTotals(durationMs = 0): RunnerTotals {
-  return { usdCost: 0, turns: 0, tools: 0, promptTokens: 0, completionTokens: 0, durationMs };
+  return {
+    usdCost: 0,
+    turns: 0,
+    tools: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    durationMs,
+  };
 }
 
 /**
@@ -364,7 +372,16 @@ export async function spawnClaudeCode(input: ClaudeCodeRunnerInput): Promise<Run
   // ── Build prompt ────────────────────────────────────────────────────
   // Reuse the same opening message format as the Gemini runner so the
   // model receives the same head-start regardless of which path is active.
-  const userMessage = buildOpeningUserMessage(input.bundle);
+  // Stage 0.4c: pick atlas.v2.9 (envelope-mode) or atlas.v3.0 (tools-mode)
+  // based on AGENT_SETUP_INTERFACE — the tools-mode prompt instructs the
+  // model to call M8_ProposeSetup / M9_MutateSetup directly instead of
+  // populating envelope.armedSetups[] / setupMutations[].
+  // Stage 0.4e: per-symbol override so shadow-run symbols get the v3 prompt
+  // even when the global flag is still "envelope".
+  const { prompt: systemPrompt, version: promptVersion } = selectAtlasPrompt(
+    resolveSetupInterface(cfg, input.symbol),
+  );
+  const userMessage = buildOpeningUserMessage(input.bundle, promptVersion);
 
   const mcpConfigPath = resolveMcpConfigPath(cfg.CLAUDE_CODE_MCP_CONFIG);
   // ── Per-tick scripts directory ──────────────────────────────────────
@@ -402,11 +419,21 @@ export async function spawnClaudeCode(input: ClaudeCodeRunnerInput): Promise<Run
   // against that folder and fail. Materialize an effective .mcp.json with
   // absolute paths into the tick folder and point the CLI at that copy.
   const effectiveMcpPath = materializeEffectiveMcpConfig(mcpConfigPath, tickScriptsDir);
+
+  // Stage 0.4e bugfix (2026-05-18): write the system prompt to a file and
+  // pass `--system-prompt-file <path>` rather than inlining it as a CLI
+  // arg. v2.9 = ~30 KB, v3.0 = ~40 KB; both bump up against Windows'
+  // 32 KB CreateProcess command-line limit, and v3.0 was throwing
+  // ENAMETOOLONG on every tick after we flipped AGENT_SETUP_INTERFACE to
+  // "tools". File-based passing is robust regardless of prompt length.
+  const systemPromptFile = joinPath(tickScriptsDir, "system-prompt.txt");
+  writeFileSync(systemPromptFile, systemPrompt, "utf8");
+
   const claudeArgs = [
     // -p without an argument: claude reads the user prompt from stdin.
     // This avoids ENAMETOOLONG on Windows where cmd.exe limits cmd lines to 8191 chars.
     "-p",
-    "--system-prompt", ATLAS_V2_SYSTEM_PROMPT,
+    "--system-prompt-file", systemPromptFile,
     // stream-json emits one JSON event per line in real time (assistant text,
     // tool_use, tool_result, result). The runner tees this to a per-tick log
     // file so an optional debug window can live-tail every step the agent
@@ -438,7 +465,7 @@ export async function spawnClaudeCode(input: ClaudeCodeRunnerInput): Promise<Run
   log.info("claudeCodeRunner: spawning claude", {
     symbol: input.symbol,
     runId: input.runId,
-    promptVersion: PROMPT_VERSION,
+    promptVersion: promptVersion,
     mcpConfigPath,
     model: cfg.CLAUDE_CODE_MODEL,
     maxTurns: input.limits.maxTurns,
@@ -513,7 +540,9 @@ export async function spawnClaudeCode(input: ClaudeCodeRunnerInput): Promise<Run
   // both Claude and Gemini-on-Vertex). Cache-read tokens count toward the
   // input bill so include them in promptTokens.
   const usage = jsonResult.usage ?? {};
-  const promptTokens = (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
+  const cacheReadTokens = usage.cache_read_input_tokens ?? 0;
+  const cacheCreationTokens = usage.cache_creation_input_tokens ?? 0;
+  const promptTokens = (usage.input_tokens ?? 0) + cacheReadTokens;
   const completionTokens = usage.output_tokens ?? 0;
   // Count tool_use events emitted in stream-json. Cheap regex scan beats
   // re-parsing every line; false positives are essentially impossible because
@@ -525,6 +554,8 @@ export async function spawnClaudeCode(input: ClaudeCodeRunnerInput): Promise<Run
     tools: toolCount,
     promptTokens,
     completionTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
     durationMs,
   };
 
@@ -633,4 +664,131 @@ export async function spawnClaudeCode(input: ClaudeCodeRunnerInput): Promise<Run
     durationMs,
   });
   return { kind: "envelope_invalid", errors: parsed.errors, raw: finalText, ...totals };
+}
+
+// ── Cache warm-up ─────────────────────────────────────────────────────
+
+/**
+ * T4 (2026-05-19) — One-shot disposable LLM call at worker boot to populate
+ * the Vertex / Gemini implicit prompt cache before the first real tick.
+ *
+ * Sends the same system prompt the real ticks will use (tools-mode prompt
+ * v3.0 when AGENT_SETUP_INTERFACE=tools, else v2.9) with a 3-byte user
+ * message ("ok") and zero tools — the goal is purely to push the
+ * system-prompt prefix into the cache so the next tick's input bill is
+ * reduced by ~50% on the cached portion.
+ *
+ * Skips automatically when:
+ *  - AGENT_MODE !== "claude_code"
+ *  - CLAUDE_CODE_CACHE_WARMUP is false
+ *
+ * Best-effort: any failure (auth, timeout, ENAMETOOLONG) is logged and
+ * swallowed; the worker proceeds to start the scheduler regardless.
+ */
+export async function warmupCache(symbol?: string): Promise<void> {
+  const cfg = loadConfig();
+  if (cfg.AGENT_MODE !== "claude_code") return;
+  if (!cfg.CLAUDE_CODE_CACHE_WARMUP) return;
+
+  const startedAt = Date.now();
+  // Pick the same prompt the next tick would use. Default to the global
+  // interface; the per-symbol override is irrelevant for cache warming
+  // because the system prompt prefix dominates the cacheable bytes.
+  const interfaceMode = symbol ? resolveSetupInterface(cfg, symbol) : cfg.AGENT_SETUP_INTERFACE;
+  const { prompt: systemPrompt, version: promptVersion } = selectAtlasPrompt(interfaceMode);
+
+  // CLI path resolution mirrors spawnClaudeCode().
+  const repoRoot = resolvePath(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const cliPathRaw = cfg.CLAUDE_CODE_CLI_PATH || "./dist/cli.mjs";
+  const claudeCliPath = (() => {
+    if (!cliPathRaw.includes("/") && !cliPathRaw.includes("\\")) return cliPathRaw;
+    if (/^([a-zA-Z]:|\/|\\)/.test(cliPathRaw)) return cliPathRaw;
+    return resolvePath(repoRoot, cliPathRaw);
+  })();
+
+  // Write system prompt to a tmp file (same ENAMETOOLONG workaround as ticks).
+  const warmDir = joinPath(tmpdir(), "claude-code-warmup");
+  try { mkdirSync(warmDir, { recursive: true }); } catch { /* exists */ }
+  const promptFile = joinPath(warmDir, `system-prompt-${Date.now()}.txt`);
+  try {
+    writeFileSync(promptFile, systemPrompt, "utf8");
+  } catch (err) {
+    log.warn("cache_warmup: failed to write system prompt file (skipping)", {
+      msg: (err as Error).message,
+    });
+    return;
+  }
+
+  // No --mcp-config, no --add-dir: warm-up runs tool-less and disk-less.
+  const args = [
+    "-p",
+    "--system-prompt-file", promptFile,
+    "--output-format", "stream-json",
+    "--verbose",
+    "--model", cfg.CLAUDE_CODE_MODEL,
+    "--max-turns", "1",
+    "--dangerously-skip-permissions",
+  ];
+
+  log.info("cache_warmup: spawning", {
+    symbol: symbol ?? "(global)",
+    promptVersion,
+    interfaceMode,
+    model: cfg.CLAUDE_CODE_MODEL,
+    timeoutMs: cfg.CLAUDE_CODE_CACHE_WARMUP_TIMEOUT_MS,
+  });
+
+  let runResult: RunResult;
+  try {
+    runResult = await runProcess(claudeCliPath, args, {
+      timeoutMs: cfg.CLAUDE_CODE_CACHE_WARMUP_TIMEOUT_MS,
+      stdinData: "ok",
+      env: buildChildEnv(cfg),
+      cwd: warmDir,
+    });
+  } catch (err) {
+    log.warn("cache_warmup: spawn failed (continuing)", {
+      msg: (err as Error).message,
+      durationMs: Date.now() - startedAt,
+    });
+    return;
+  }
+
+  const durationMs = Date.now() - startedAt;
+  const jsonResult = parseStreamJsonResult(runResult.stdout);
+  const costUsd = jsonResult.total_cost_usd ?? jsonResult.cost_usd ?? 0;
+  const usage = jsonResult.usage ?? {};
+  const cacheCreationTokens = usage.cache_creation_input_tokens ?? 0;
+  const cacheReadTokens = usage.cache_read_input_tokens ?? 0;
+  const promptBytes = systemPrompt.length;
+
+  if (jsonResult.type === "unknown" || jsonResult.is_error === true) {
+    log.warn("cache_warmup: no successful result event", {
+      durationMs,
+      exitCode: runResult.exitCode,
+      stderrSnippet: runResult.stderr.slice(0, 200),
+    });
+    return;
+  }
+
+  // Cost guard: if the warm-up itself blew past the configured cap, log so
+  // operators can disable the toggle. We don't auto-disable here — that
+  // would require persisting state — but the warning is clear.
+  if (costUsd > cfg.CLAUDE_CODE_CACHE_WARMUP_MAX_USD) {
+    log.warn("cache_warmup: cost exceeded cap (consider CLAUDE_CODE_CACHE_WARMUP=0)", {
+      costUsd,
+      capUsd: cfg.CLAUDE_CODE_CACHE_WARMUP_MAX_USD,
+      durationMs,
+    });
+  }
+
+  log.info("cache_warmup: done", {
+    symbol: symbol ?? "(global)",
+    promptVersion,
+    promptBytes,
+    durationMs,
+    costUsd,
+    cacheCreationTokens,
+    cacheReadTokens,
+  });
 }

@@ -152,3 +152,30 @@ export async function getCandlesSince(
     index: i,
   }));
 }
+
+/**
+ * Fetch candles within a closed-closed timestamp range, ascending. Used
+ * by the postmortem MFE/MAE compute path (Phase 5 C3, 2026-05-17) to
+ * deterministically replay the price path between entry and exit.
+ */
+export async function getCandlesBetween(
+  symbol: string,
+  tf: Timeframe,
+  startInclusive: Date,
+  endInclusive: Date,
+  limit = 5000,
+): Promise<OHLC[]> {
+  const { rows } = await getPool().query(
+    "SELECT ts, open, high, low, close, volume FROM candles WHERE symbol=$1 AND tf=$2 AND ts >= $3 AND ts <= $4 ORDER BY ts ASC LIMIT $5",
+    [symbol, tf, startInclusive, endInclusive, limit],
+  );
+  return rows.map((r, i) => ({
+    open: Number(r.open),
+    high: Number(r.high),
+    low: Number(r.low),
+    close: Number(r.close),
+    volume: Number(r.volume),
+    timestamp: new Date(r.ts).toISOString(),
+    index: i,
+  }));
+}

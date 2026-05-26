@@ -25,7 +25,7 @@ export type WalEventKind =
   | "step_end"
   | "tool_call"
   | "snapshot"           // C4: lightweight snapshot at every pipeline run
-  | "trade_event"        // mirror of M7 LogTradeEvent
+  | "trade_event"        // trade execution/mgmt event (emitted via critic/tap.ts)
   | "trade_completed"    // mirror of O1 LogCompletedTrade (includes M2 fields)
   | "trade_skipped"      // M7: pipeline ran but no execution; candles backfilled later
   | "tick_boundary"      // worker tick start/end

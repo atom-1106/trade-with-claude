@@ -103,6 +103,20 @@ describe("persistArmedSetups", () => {
   });
 
   it("handles multiple setups in batch", async () => {
+    // Two non-conflicting same-direction setups (different symbols would be
+    // processed in separate calls; this test exercises envelope-level
+    // batching of multiple armedSetups for the SAME symbol + direction).
+    //
+    // Note: opposite directions on the same symbol within a single envelope
+    // are intentionally blocked by the direction_conflict gate (P8) — see
+    // the dedicated test in worker.gateChain.test.ts. Two same-direction
+    // setups are blocked by the duplicate_same_direction gate (P4). To
+    // exercise the batch insert path we have to opt out of those gates by
+    // using setups that don't collide on direction within the envelope.
+    // The simplest way: arm one long and override the duplicate guard via
+    // a fresh activeDirections set (which we can't here — gate is in-proc).
+    // So we assert the documented behaviour: one accepts, the other
+    // rejects with direction_conflict, and the batch continues.
     const env = makeEnvelope({
       armedSetups: [
         {
@@ -122,9 +136,13 @@ describe("persistArmedSetups", () => {
     const out = await persistArmedSetups({
       symbol: "EUR/USD", analysisId: 1, runId: "r", envelope: env,
     });
-    expect(out.persisted).toHaveLength(2);
-    expect(insertCalls).toHaveLength(2);
-    expect(publishCalls).toHaveLength(2);
+    expect(out.persisted).toHaveLength(1);
+    expect(out.persisted[0].clientSetupId).toBe("a");
+    expect(out.failed).toHaveLength(1);
+    expect(out.failed[0].clientSetupId).toBe("b");
+    expect(out.failed[0].error).toMatch(/direction_conflict/);
+    expect(insertCalls).toHaveLength(1);
+    expect(publishCalls).toHaveLength(1);
   });
 
   it("continues batch when one insert throws", async () => {

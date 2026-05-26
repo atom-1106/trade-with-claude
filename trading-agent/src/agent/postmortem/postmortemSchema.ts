@@ -132,6 +132,10 @@ export const Outcome = z.enum([
   "expired",
   "manual_close",
   "invalidated",
+  // 2026-05-14: trade was trailed to break-even (or locked profit) and
+  // the trail itself fired the exit. Distinct from `sl_hit` so dashboards
+  // and analytics don't book BE-scratches as full -1R losses.
+  "be_stop",
 ]);
 export type Outcome = z.infer<typeof Outcome>;
 

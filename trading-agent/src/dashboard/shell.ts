@@ -32,6 +32,21 @@ const _themeCss = _styleStart >= 0 && _styleEnd > _styleStart
 const _shellCss = `
   body{display:flex;flex-direction:column;height:100vh;overflow:hidden}
   body > header{flex:0 0 auto}
+  /* Theme-matched scrollbars (WebKit + Firefox). Applied globally so every
+     scrollable region in the shell — rail, .ovwrap, .cfgwrap, .view > .atwrap,
+     modals, code blocks, etc. — picks up the dark palette instead of the
+     OS default. Track uses --panel, thumb uses --line darkened, hover uses
+     --accent. Firefox uses scrollbar-width/-color (no pseudo-elements). */
+  *{scrollbar-width:thin;scrollbar-color:#2b3140 transparent}
+  *::-webkit-scrollbar{width:10px;height:10px;background:transparent}
+  *::-webkit-scrollbar-track{background:transparent}
+  *::-webkit-scrollbar-thumb{background:#2b3140;border-radius:6px;
+        border:2px solid transparent;background-clip:padding-box}
+  *::-webkit-scrollbar-thumb:hover{background:#3a4254;background-clip:padding-box;
+        border:2px solid transparent}
+  *::-webkit-scrollbar-thumb:active{background:var(--accent);background-clip:padding-box;
+        border:2px solid transparent}
+  *::-webkit-scrollbar-corner{background:transparent}
   .shell{flex:1 1 auto;display:flex;min-height:0}
   .rail{flex:0 0 220px;background:var(--panel);border-right:1px solid var(--line);
         display:flex;flex-direction:column;overflow:hidden}
@@ -322,6 +337,43 @@ const _shellCss = `
   .tdk-toggle.on{color:var(--ok);border-color:rgba(126,215,165,.32)}
   .tdk-toggle.on .pip{background:var(--ok)}
 
+  /* ---- Symbol Profiles (nested in Trading Profile & Symbols) ---- */
+  #spc-group .ghd{gap:10px}
+  #spc-group .ghd .gcount{flex:0 0 auto}
+  .spc-row{display:grid;grid-template-columns:1fr 2fr 110px 220px;gap:12px;
+        padding:10px 14px;border-bottom:1px solid var(--line);align-items:center;font-size:12px}
+  .spc-row:last-child{border-bottom:0}
+  .spc-row:hover{background:var(--bg)}
+  @media (max-width:900px){.spc-row{grid-template-columns:1fr;gap:6px}}
+  .spc-row .spc-name{color:var(--fg);font-weight:600;font-family:ui-monospace,Consolas,monospace;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .spc-row .spc-syms{color:var(--fg-dim);font-family:ui-monospace,Consolas,monospace;font-size:11px;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .spc-row .spc-status{display:flex;align-items:center;gap:6px}
+  .spc-row .spc-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:nowrap}
+  .spc-active-badge{display:inline-flex;align-items:center;gap:5px;font-size:9px;
+        padding:2px 8px;border-radius:3px;letter-spacing:.6px;text-transform:uppercase;
+        font-weight:700;font-family:ui-monospace,Consolas,monospace;
+        background:rgba(126,215,165,.14);color:var(--ok);border:1px solid rgba(126,215,165,.32)}
+  .spc-active-badge i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block}
+  .spc-inactive-badge{display:inline-block;font-size:9px;padding:2px 8px;border-radius:3px;
+        letter-spacing:.6px;text-transform:uppercase;font-weight:700;
+        font-family:ui-monospace,Consolas,monospace;background:var(--bg);color:var(--muted);
+        border:1px solid var(--line)}
+  .spc-edit-row{padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .spc-edit-row .grid{display:grid;grid-template-columns:1fr 3fr auto;gap:10px;align-items:end}
+  @media (max-width:900px){.spc-edit-row .grid{grid-template-columns:1fr}}
+  .spc-edit-row label{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .spc-edit-row label .ll{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .spc-edit-row input{background:var(--bg);border:1px solid var(--line);color:var(--fg);
+        border-radius:4px;padding:7px 9px;font:12px ui-monospace,Consolas,monospace;
+        width:100%;box-sizing:border-box;outline:none}
+  .spc-edit-row input:focus{border-color:var(--accent)}
+  .spc-edit-row .acts{display:flex;gap:6px}
+  .spc-edit-row .msg{margin-top:6px;font-size:11px;color:var(--muted);font-family:ui-monospace,Consolas,monospace;min-height:14px}
+  .spc-edit-row .msg.err{color:var(--crit)}
+  .spc-edit-row .msg.ok{color:var(--ok)}
+
   /* ---- Process supervisor ---- */
   .pst{display:inline-flex;align-items:center;gap:5px;font-size:9px;padding:1px 6px;border-radius:8px;
         font-weight:700;letter-spacing:.5px;text-transform:uppercase;font-family:ui-monospace,Consolas,monospace;
@@ -367,7 +419,12 @@ const _shellCss = `
   .proc .pr-logs .lo-err{color:var(--high)}
   .proc .pr-logs .lo-sup{color:var(--info)}
 
-  /* Phase 2.5 dashboard pages — Atlas panels (watchlist/timeline/reviews/backlog) */
+  /* Phase 2.5 dashboard pages — Atlas panels (watchlist/timeline/reviews/backlog).
+     Parent .view has overflow:hidden + min-height:0 (so iframe pages can pin),
+     so this wrapper must own the scroll for non-iframe content. flex:1 1 auto +
+     overflow:auto makes the panel take all available height inside the view and
+     scroll its own content vertically when it exceeds the viewport. */
+  .view > .atwrap{flex:1 1 auto;overflow:auto;min-height:0;width:100%}
   .atwrap{padding:18px 24px;max-width:1200px;margin:0 auto}
   .atbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
         background:var(--panel);border:1px solid var(--line);border-radius:6px;
@@ -557,6 +614,10 @@ const _htmlBody = `
             <div class="lst" id="op-symbols">
               <div class="empty"><div class="ti">Loading…</div></div>
             </div>
+            <div class="ghdr" style="padding:8px 0 6px;font-size:10px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)">Recent rejections</div>
+            <div class="lst" id="op-rejections">
+              <div class="empty"><div class="ti">Loading…</div></div>
+            </div>
           </div>
           <div class="ovcard">
             <div class="h">
@@ -627,6 +688,35 @@ const _htmlBody = `
             </div>
             <div id="tdk-list">
               <div class="empty"><div class="ti">Loading keys…</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="cfggroup" id="spc-group">
+          <div class="ghd" data-spc-collapse="1">
+            <span class="gchev">▾</span>
+            <span class="gtitle">Symbol Profiles</span>
+            <span class="gcount" id="spc-count">— profiles</span>
+            <span class="meta" id="spc-active" style="font-size:11px;color:var(--muted);font-family:ui-monospace,Consolas,monospace;flex:1 1 auto;text-align:right;padding-right:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">no active profile</span>
+            <button class="tdk-btn" id="spc-add-btn" type="button">+ New Profile</button>
+          </div>
+          <div class="gbody">
+            <div class="tdk-form" id="spc-add-form" style="display:none">
+              <div class="tdk-form-grid" style="grid-template-columns:1fr 3fr auto">
+                <label><span class="ll">Profile name</span>
+                  <input id="spc-f-name" type="text" placeholder="FX Majors" autocomplete="off" />
+                </label>
+                <label><span class="ll">Symbols (comma-separated)</span>
+                  <input id="spc-f-symbols" type="text" placeholder="EUR/USD, GBP/USD, USD/JPY" autocomplete="off" />
+                </label>
+                <div class="tdk-form-actions">
+                  <button class="tdk-btn save" id="spc-f-save" type="button">Save</button>
+                  <button class="tdk-btn" id="spc-f-cancel" type="button">Cancel</button>
+                </div>
+              </div>
+              <div class="tdk-form-msg" id="spc-f-msg">&nbsp;</div>
+            </div>
+            <div id="spc-list">
+              <div class="empty"><div class="ti">Loading profiles…</div></div>
             </div>
           </div>
         </div>

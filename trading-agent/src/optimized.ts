@@ -47,7 +47,6 @@ import {
   bulkRiskCalculation,
   bulkExecutionSafety,
   bulkScoringVerdict,
-  bulkTradeExecution,
   bulkRunSteps,
   runFullAnalysis,
   runMarketScan,
@@ -153,7 +152,7 @@ reg("BULK_Step10_EntryConfirmation","H1-H5: confirmation filters [GATE]", bc, bu
 reg("BULK_Step11_RiskCalculation",  "D8+I1-I5: SL/TP/RR/position size [GATE]", bc, bulkRiskCalculation);
 reg("BULK_Step12_ExecutionSafety",  "J1+J2: spread + correlation [GATE]", bc, bulkExecutionSafety);
 reg("BULK_Step13_ScoringVerdict",   "K1-K3: conflicts + score + checklist [GATE]", bc, bulkScoringVerdict);
-reg("BULK_Step14_TradeExecution",   "K4+K5+M4+M7+N3: narrative + snapshot + log", bc, bulkTradeExecution);
+// BULK_Step14_TradeExecution removed in Stage 0.4a (depended on in-memory M4/M7).
 
 reg("BULK_RunSteps", "Run custom step range (e.g. 3-8 for structure analysis)", {
   ...bc,

@@ -73,6 +73,14 @@ const UNAVAILABLE: GraphitiSearchResponse = {
 /** Search for patterns. Always resolves; never throws. */
 export async function searchGraphiti(req: GraphitiSearchRequest): Promise<GraphitiSearchResponse> {
   const cfg = loadConfig();
+  // 2026-05-15: when GRAPHITI_ENABLED=false the projector is intentionally
+  // not running. Returning `pattern_lookup_unavailable: true` here would
+  // surface a red "Graphiti down" warning in the dashboard for a configured
+  // normal mode. Short-circuit with a clean empty response — the SQL-only
+  // root-cause path is the expected behaviour, not a degraded one.
+  if (!cfg.GRAPHITI_ENABLED) {
+    return { results: [], pattern_lookup_unavailable: false };
+  }
   const url = `${cfg.GRAPHITI_PROJECTOR_URL.replace(/\/+$/, "")}/search`;
   const body = JSON.stringify({
     query: req.query,

@@ -27,6 +27,7 @@ import { startNotifier } from "./notifier.js";
 import { startOperatorServer, stopOperatorServer } from "./operator/server.js";
 import { createRealWorkerControl } from "./operator/control.js";
 import { startLifecycleSweeper, stopLifecycleSweeper } from "./lifecycleSweeper.js";
+import { warmupCache } from "../agent/claudeCodeRunner.js";
 import { log } from "../utils/log.js";
 
 async function main(): Promise<void> {
@@ -68,8 +69,34 @@ async function main(): Promise<void> {
   }
 
   await startNotifier();
+  // T4 (2026-05-19) — warm Vertex prompt cache once before the first tick
+  // so cold-start ticks don't pay full input bill. Auto-skips when
+  // AGENT_MODE !== "claude_code" or CLAUDE_CODE_CACHE_WARMUP=false.
+  // Best-effort: any failure logs a warning and proceeds.
+  try {
+    await warmupCache(cfg.symbolList[0]);
+  } catch (err) {
+    log.warn("cache_warmup uncaught (continuing)", { msg: (err as Error).message });
+  }
   startScheduler();
   startLifecycleSweeper();
+
+  // T9 (2026-05-20) — periodic cache keep-alive. Tools-mode day-3 review
+  // showed ~8% cache hit rate because the 5-min idle between ticks evicts
+  // the Vertex implicit cache prefix. Re-warming every 3 min (configurable
+  // via CLAUDE_CODE_CACHE_KEEPALIVE_MS, 0=disabled) keeps the prefix hot
+  // for a few cents per hour. Same auto-skip logic as boot warmup.
+  let keepaliveTimer: NodeJS.Timeout | null = null;
+  if (cfg.CLAUDE_CODE_CACHE_KEEPALIVE_MS > 0) {
+    keepaliveTimer = setInterval(() => {
+      void warmupCache(cfg.symbolList[0]).catch((err) => {
+        log.warn("cache_keepalive failed (continuing)", { msg: (err as Error).message });
+      });
+    }, cfg.CLAUDE_CODE_CACHE_KEEPALIVE_MS);
+    // Don't keep the process alive just for the keepalive timer.
+    keepaliveTimer.unref?.();
+    log.info("cache keepalive armed", { intervalMs: cfg.CLAUDE_CODE_CACHE_KEEPALIVE_MS });
+  }
 
   // Optional operator UI (env-flagged). Default off in CI/tests, default on
   // in long-running worker processes.
@@ -88,6 +115,10 @@ async function main(): Promise<void> {
     log.info("shutdown signal", { sig });
     await stopScheduler();
     stopLifecycleSweeper();
+    if (keepaliveTimer) {
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = null;
+    }
     if (opEnabled) {
       try { await stopOperatorServer(); } catch { /* swallow */ }
     }

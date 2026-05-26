@@ -1,4 +1,9 @@
 # Atlas v2 Graphiti projector sidecar
+#
+# Vertex AI auth (when GRAPHITI_LLM_PROVIDER=vertex):
+#   docker-compose.yml bind-mounts the host's gcloud ADC dir onto /gcp:ro
+#   and sets GOOGLE_APPLICATION_CREDENTIALS=/gcp/application_default_credentials.json.
+#   The user must run `gcloud auth application-default login` on the host first.
 FROM python:3.12-slim
 
 WORKDIR /app

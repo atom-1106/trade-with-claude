@@ -14,7 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  evaluateTrigger,
+  entryTouched,
   reevaluateAtlasSetups,
   _setReevaluatorDeps,
   type ReevaluatorDeps,
@@ -29,79 +29,39 @@ function ohlc(opts: Partial<OHLC>): OHLC {
   };
 }
 
-describe("evaluateTrigger", () => {
-  it("price_touch: candle range straddles level → true", () => {
-    expect(evaluateTrigger(
-      { type: "price_touch", level: 1.10 },
-      ohlc({ low: 1.095, high: 1.105 }),
-      "long",
-    )).toBe(true);
+describe("entryTouched", () => {
+  it("returns true when candle range straddles entry", () => {
+    expect(entryTouched("long", 1.10, ohlc({ low: 1.095, high: 1.105 }))).toBe(true);
   });
 
-  it("price_touch: candle entirely above level → false", () => {
-    expect(evaluateTrigger(
-      { type: "price_touch", level: 1.10 },
-      ohlc({ low: 1.105, high: 1.115 }),
-      "long",
-    )).toBe(false);
+  it("returns false when candle is entirely above entry", () => {
+    expect(entryTouched("long", 1.10, ohlc({ low: 1.105, high: 1.115 }))).toBe(false);
   });
 
-  it("price_break long: high >= level + epsilon → true", () => {
-    expect(evaluateTrigger(
-      { type: "price_break", level: 1.10, epsilon: 0.0005 },
-      ohlc({ high: 1.1006 }),
-      "long",
-    )).toBe(true);
+  it("returns false when candle is entirely below entry", () => {
+    expect(entryTouched("long", 1.10, ohlc({ low: 1.085, high: 1.095 }))).toBe(false);
   });
 
-  it("price_break long: high < level + epsilon → false (wick-only filter)", () => {
-    expect(evaluateTrigger(
-      { type: "price_break", level: 1.10, epsilon: 0.0005 },
-      ohlc({ high: 1.1003 }),
-      "long",
-    )).toBe(false);
+  it("returns true when entry is exactly at candle low (boundary)", () => {
+    expect(entryTouched("short", 1.09, ohlc({ low: 1.09, high: 1.11 }))).toBe(true);
   });
 
-  it("price_break short: low <= level - epsilon → true", () => {
-    expect(evaluateTrigger(
-      { type: "price_break", level: 1.10, epsilon: 0.0005 },
-      ohlc({ low: 1.0994 }),
-      "short",
-    )).toBe(true);
+  it("returns true when entry is exactly at candle high (boundary)", () => {
+    expect(entryTouched("short", 1.11, ohlc({ low: 1.09, high: 1.11 }))).toBe(true);
   });
 
-  it("price_break with no direction accepts either side", () => {
-    expect(evaluateTrigger(
-      { type: "price_break", level: 1.10 },
-      ohlc({ high: 1.101, low: 1.100 }),
-      null,
-    )).toBe(true);
+  it("direction is ignored — Sell Limit style (SHORT entry above market)", () => {
+    // Entry above market; candle rallies up to it
+    expect(entryTouched("short", 1.15, ohlc({ low: 1.14, high: 1.16 }))).toBe(true);
   });
 
-  it("close_above strictly compares close, not high", () => {
-    expect(evaluateTrigger(
-      { type: "close_above", level: 1.10 },
-      ohlc({ high: 1.11, close: 1.10 }),
-      "long",
-    )).toBe(false);
-    expect(evaluateTrigger(
-      { type: "close_above", level: 1.10 },
-      ohlc({ high: 1.11, close: 1.101 }),
-      "long",
-    )).toBe(true);
+  it("direction is ignored — Buy Limit style (LONG entry below market)", () => {
+    // Entry below market; candle drops down to it
+    expect(entryTouched("long", 1.05, ohlc({ low: 1.04, high: 1.06 }))).toBe(true);
   });
 
-  it("close_below strictly compares close, not low", () => {
-    expect(evaluateTrigger(
-      { type: "close_below", level: 1.10 },
-      ohlc({ low: 1.09, close: 1.10 }),
-      "short",
-    )).toBe(false);
-    expect(evaluateTrigger(
-      { type: "close_below", level: 1.10 },
-      ohlc({ low: 1.09, close: 1.099 }),
-      "short",
-    )).toBe(true);
+  it("null direction still works (direction-agnostic)", () => {
+    expect(entryTouched(null, 1.10, ohlc({ low: 1.095, high: 1.105 }))).toBe(true);
   });
 });
 
@@ -128,14 +88,14 @@ describe("reevaluateAtlasSetups", () => {
     _setReevaluatorDeps(null);
   });
 
-  it("emits triggered when latest candle satisfies price_touch", async () => {
+  it("emits triggered when entry is straddled by candle", async () => {
     deps.listActive = vi.fn(async () => [{
       id: 42, symbol: "EUR/USD",
+      ts: null, entry: 1.10, stop: null, target: null,
       payload: {
         atlas: true,
         clientSetupId: "atlas-1",
         direction: "long",
-        trigger: { type: "price_touch", level: 1.10 },
         expiresAt: "2099-01-01T00:00:00Z",
       },
     }]);
@@ -154,7 +114,7 @@ describe("reevaluateAtlasSetups", () => {
     expect(patches[0].id).toBe(42);
     expect(patches[0].patch).toMatchObject({
       triggered: true,
-      triggeredAt: "2026-05-01T11:00:00.000Z",
+      triggeredAt: "2026-05-01T11:00:00Z",
       triggerCandleTs: "2026-05-01T11:00:00Z",
       triggerRunId: "r-1",
     });
@@ -168,12 +128,12 @@ describe("reevaluateAtlasSetups", () => {
   it("emits expired and skips trigger eval when expiresAt is in the past", async () => {
     deps.listActive = vi.fn(async () => [{
       id: 7, symbol: "EUR/USD",
+      ts: null, entry: 1.10, stop: null, target: null,
       payload: {
         atlas: true,
         clientSetupId: "atlas-2",
         direction: "long",
-        // would otherwise fire as price_touch:
-        trigger: { type: "price_touch", level: 1.10 },
+        // entry would otherwise fire if expiry were not past:
         expiresAt: "2020-01-01T00:00:00Z",
       },
     }]);
@@ -191,36 +151,37 @@ describe("reevaluateAtlasSetups", () => {
     expect(published[0].msg).toMatchObject({ kind: "expired", id: 7 });
   });
 
-  it("does not emit when trigger does not fire", async () => {
+  it("does not emit when entry is not straddled by candle", async () => {
     deps.listActive = vi.fn(async () => [{
       id: 8, symbol: "EUR/USD",
+      ts: null, entry: 1.20, stop: null, target: null,
       payload: {
         atlas: true,
         direction: "long",
-        trigger: { type: "close_above", level: 1.20 },
         expiresAt: "2099-01-01T00:00:00Z",
       },
     }]);
 
     const res = await reevaluateAtlasSetups({
       symbol: "EUR/USD",
-      latestCandle: ohlc({ close: 1.105 }),
+      latestCandle: ohlc({ close: 1.105 }), // high=1.11, entry=1.20 is above → not touched
       runId: "r",
     });
 
     expect(res.triggered).toEqual([]);
     expect(res.expired).toEqual([]);
-    expect(patches).toHaveLength(0);
+    // checkpoint patch is still advanced even when entry is not touched
+    expect(patches).toHaveLength(1);
     expect(published).toHaveLength(0);
   });
 
-  it("ignores rows with malformed trigger payload", async () => {
+  it("skips entry-touch check for row with null entry (checkpoint-only patch)", async () => {
     deps.listActive = vi.fn(async () => [{
       id: 9, symbol: "EUR/USD",
+      ts: null, entry: null, stop: null, target: null,
       payload: {
         atlas: true,
         direction: "long",
-        trigger: { type: "weird_thing", level: 1.10 },
         expiresAt: "2099-01-01T00:00:00Z",
       },
     }]);
@@ -233,24 +194,25 @@ describe("reevaluateAtlasSetups", () => {
 
     expect(res.scanned).toBe(1);
     expect(res.triggered).toEqual([]);
-    expect(patches).toHaveLength(0);
+    // only a checkpoint-advancement patch; no trigger
+    expect(patches).toHaveLength(1);
   });
 
   it("continues batch when one patchPayload throws", async () => {
     deps.listActive = vi.fn(async () => [
       {
         id: 1, symbol: "EUR/USD",
+        ts: null, entry: 1.10, stop: null, target: null,
         payload: {
           atlas: true, direction: "long",
-          trigger: { type: "price_touch", level: 1.10 },
           expiresAt: "2099-01-01T00:00:00Z",
         },
       },
       {
         id: 2, symbol: "EUR/USD",
+        ts: null, entry: 1.10, stop: null, target: null,
         payload: {
           atlas: true, clientSetupId: "atlas-ok", direction: "long",
-          trigger: { type: "price_touch", level: 1.10 },
           expiresAt: "2099-01-01T00:00:00Z",
         },
       },
@@ -276,9 +238,9 @@ describe("reevaluateAtlasSetups", () => {
   it("does not throw when publish fails", async () => {
     deps.listActive = vi.fn(async () => [{
       id: 3, symbol: "EUR/USD",
+      ts: null, entry: 1.10, stop: null, target: null,
       payload: {
         atlas: true, clientSetupId: "atlas-3", direction: "long",
-        trigger: { type: "price_touch", level: 1.10 },
         expiresAt: "2099-01-01T00:00:00Z",
       },
     }]);

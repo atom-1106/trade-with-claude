@@ -70,13 +70,48 @@ export async function insertSetup(row: {
   trade_class?: string | null;
   payload: unknown;
 }): Promise<number> {
+  // P1-3 (2026-05-14): also seed rr_planned/rr_current with the arming RR
+  // so the dashboard can show "planned X / current Y" without back-filling.
+  // 2026-05-15: cast `$7::numeric` because reusing the same placeholder
+  // across three columns with a NULL value triggers Postgres
+  // "inconsistent types deduced for parameter $7" — explicit cast pins
+  // the type and lets nulls flow through cleanly.
+  // 2026-05-15 (b): if `rr` wasn't supplied but entry/stop/target are all
+  // present and the geometry is sane, derive it. Most agent payloads omit
+  // the explicit `rr` field and rely on the persistence layer to compute
+  // reward / risk from the price levels. Without this fallback every such
+  // setup landed with NULL RR (and was hidden from RR-sorted views).
+  const rrInput = row.rr ?? null;
+  let rrFinal: number | null = rrInput;
+  if (
+    rrFinal == null &&
+    typeof row.entry === "number" && Number.isFinite(row.entry) &&
+    typeof row.stop === "number" && Number.isFinite(row.stop) &&
+    typeof row.target === "number" && Number.isFinite(row.target)
+  ) {
+    const risk = Math.abs(row.entry - row.stop);
+    const reward = Math.abs(row.target - row.entry);
+    if (risk > 0 && reward > 0) {
+      // Round to 4dp — matches downstream display precision.
+      rrFinal = Math.round((reward / risk) * 10_000) / 10_000;
+    }
+  }
   const { rows } = await getPool().query(
-    `INSERT INTO setups (symbol, grade, direction, entry, stop, target, rr, trade_class, payload)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+    `INSERT INTO setups (symbol, grade, direction, entry, stop, target, rr, rr_planned, rr_current, trade_class, payload, entry_risk_distance)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$7::numeric,$7::numeric,$8,$9,$10::numeric) RETURNING id`,
     [
       row.symbol, row.grade, row.direction,
-      row.entry ?? null, row.stop ?? null, row.target ?? null, row.rr ?? null,
+      row.entry ?? null, row.stop ?? null, row.target ?? null, rrFinal,
       row.trade_class ?? null, JSON.stringify(row.payload),
+      // P0.2 (audit-fix-plan-may26): freeze |entry-stop| at create time.
+      // Both create paths (agentSetupPersistence, proposeMutate) already
+      // pass `stop = original armed stopLoss`, so this captures the true
+      // risk distance regardless of subsequent trail mutations.
+      typeof row.entry === "number" && Number.isFinite(row.entry)
+        && typeof row.stop === "number" && Number.isFinite(row.stop)
+        && Math.abs(row.entry - row.stop) > 0
+          ? Math.abs(row.entry - row.stop)
+          : null,
     ],
   );
   return rows[0].id as number;
@@ -158,6 +193,8 @@ export interface ActiveWatchlistSetupRow {
   target: number | null;
   rr: number | null;
   payload: Record<string, unknown> | null;
+  /** P0.2 (audit-fix-plan-may26): frozen |entry-stop| at create time. */
+  entryRiskDistance?: number | null;
 }
 
 export async function listActiveAtlasWatchlist(
@@ -168,7 +205,7 @@ export async function listActiveAtlasWatchlist(
   try {
     const { rows } = await getPool().query(
       `SELECT s.id, s.symbol, s.ts, s.status, s.direction,
-              s.entry, s.stop, s.target, s.rr, s.payload
+              s.entry, s.stop, s.target, s.rr, s.payload, s.entry_risk_distance
          FROM setups s
         WHERE s.symbol = $1
           AND s.status IN ('armed','triggered_open')
@@ -192,6 +229,7 @@ export async function listActiveAtlasWatchlist(
       target: (r.target as number | null) ?? null,
       rr: (r.rr as number | null) ?? null,
       payload: (r.payload as Record<string, unknown> | null) ?? null,
+      entryRiskDistance: r.entry_risk_distance == null ? null : Number(r.entry_risk_distance),
     }));
   } catch {
     return [];
@@ -365,14 +403,292 @@ export async function insertSetupPostmortem(row: InsertSetupPostmortemInput): Pr
   return (res.rowCount ?? 0) > 0;
 }
 
-// ── Improvement candidates rollup (Phase 2.5b item 15) ─────────────
+/** Per-setup row from `setup_postmortems` with the JSON columns parsed.
+ *  Returns null when no postmortem exists yet (closed setup not analysed). */
+export interface SetupPostmortemRow {
+  setup_id: number;
+  outcome: string;
+  realized_r: number | null;
+  hold_minutes: number | null;
+  mfe: number | null;
+  mae: number | null;
+  mistakes: unknown;
+  context_gaps: unknown;
+  prompt_issues: unknown;
+  tool_gaps: unknown;
+  schema_gaps: unknown;
+  what_went_right: unknown;
+  counterfactual: string | null;
+  confidence: number | null;
+  generated_by_model: string | null;
+  prompt_version: string | null;
+  generated_at: string;
+}
+
+/** Read the postmortem row for a setup. Errors swallowed → returns null. */
+export async function getSetupPostmortem(setupId: number): Promise<SetupPostmortemRow | null> {
+  try {
+    const { rows } = await getPool().query(
+      `SELECT setup_id, outcome, realized_r, hold_minutes, mfe, mae,
+              mistakes_json, context_gaps_json, prompt_issues_json,
+              tool_gaps_json, schema_gaps_json, what_went_right_json,
+              counterfactual, confidence, generated_by_model, prompt_version,
+              generated_at
+         FROM setup_postmortems
+        WHERE setup_id = $1`,
+      [setupId],
+    );
+    if (!rows.length) return null;
+    const r = rows[0] as Record<string, unknown>;
+    return {
+      setup_id: r.setup_id as number,
+      outcome: r.outcome as string,
+      realized_r: (r.realized_r as number | null) ?? null,
+      hold_minutes: (r.hold_minutes as number | null) ?? null,
+      mfe: (r.mfe as number | null) ?? null,
+      mae: (r.mae as number | null) ?? null,
+      mistakes: r.mistakes_json,
+      context_gaps: r.context_gaps_json,
+      prompt_issues: r.prompt_issues_json,
+      tool_gaps: r.tool_gaps_json,
+      schema_gaps: r.schema_gaps_json,
+      what_went_right: r.what_went_right_json,
+      counterfactual: (r.counterfactual as string | null) ?? null,
+      confidence: (r.confidence as number | null) ?? null,
+      generated_by_model: (r.generated_by_model as string | null) ?? null,
+      prompt_version: (r.prompt_version as string | null) ?? null,
+      generated_at: (r.generated_at instanceof Date
+        ? r.generated_at
+        : new Date(r.generated_at as string)).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ── Self-history: recurring mistakes per symbol ────────────────────
+//
+// Surfaces "your last 14d on this symbol shows mistake-class X cost N losses
+// totalling −KR." Designed to flow into `bundle.selfHistory.recurringMistakes`
+// so the LLM can self-filter the patterns it has historically lost on,
+// without the persistence layer having to hard-block them.
+
+export interface RecurringMistakeStat {
+  /** Mistake class string (e.g. "ignored_htf_bias", "premature_entry"). */
+  class: string;
+  /** Number of closed losing setups whose postmortem listed this class. */
+  losses: number;
+  /** Number of closed winning setups whose postmortem listed this class. */
+  wins: number;
+  /** Sum of realized_r across all setups (negative for net-losing classes). */
+  netR: number;
+  /** ISO timestamp of the most-recent setup with this class. */
+  lastSeen: string;
+}
+
+/**
+ * Aggregate mistake-class stats from `setup_postmortems` for a symbol over
+ * the last `windowDays` days. Returns top `limit` classes ordered by total
+ * occurrences (losses+wins) DESC. Errors → empty array (best-effort).
+ */
+export async function listRecurringMistakes(
+  symbol: string,
+  opts: { windowDays?: number; limit?: number } = {},
+): Promise<RecurringMistakeStat[]> {
+  const windowDays = opts.windowDays ?? 14;
+  const limit = opts.limit ?? 8;
+  try {
+    const { rows } = await getPool().query<{
+      class: string;
+      losses: string;
+      wins: string;
+      net_r: string | null;
+      last_seen: Date | string;
+    }>(
+      `SELECT (m.elem->>'class')::text AS class,
+              COUNT(*) FILTER (WHERE p.outcome = 'sl_hit') AS losses,
+              COUNT(*) FILTER (WHERE p.outcome = 'tp_hit') AS wins,
+              COALESCE(SUM(p.realized_r), 0)::text AS net_r,
+              MAX(p.generated_at) AS last_seen
+         FROM setup_postmortems p
+         JOIN setups s ON s.id = p.setup_id
+         CROSS JOIN LATERAL jsonb_array_elements(p.mistakes_json) AS m(elem)
+        WHERE s.symbol = $1
+          AND p.generated_at >= NOW() - ($2 || ' days')::interval
+          AND m.elem->>'class' IS NOT NULL
+        GROUP BY (m.elem->>'class')
+        ORDER BY COUNT(*) DESC, MAX(p.generated_at) DESC
+        LIMIT $3`,
+      [symbol, String(windowDays), limit],
+    );
+    return rows.map((r) => ({
+      class: r.class,
+      losses: Number(r.losses) || 0,
+      wins: Number(r.wins) || 0,
+      netR: Number.parseFloat(String(r.net_r ?? "0")) || 0,
+      lastSeen: (typeof r.last_seen === "string"
+        ? new Date(r.last_seen)
+        : r.last_seen).toISOString(),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+// ── Recent loss count for a symbol (circuit breaker E2) ───────────
+//
+// Returns the number of `sl_hit` outcomes on a symbol within the last
+// `windowHours` hours. Used by the symbol_circuit_breaker gate (P1.5)
+// to pause new arming after consecutive losses. Best-effort: errors
+// → 0 (fail-open, don't block on infra hiccups).
+
+export async function getRecentLossCountForSymbol(
+  symbol: string,
+  windowHours: number,
+): Promise<number> {
+  if (!Number.isFinite(windowHours) || windowHours <= 0) return 0;
+  try {
+    const { rows } = await getPool().query<{ losses: string }>(
+      `SELECT COUNT(*)::text AS losses
+         FROM setups
+        WHERE symbol = $1
+          AND outcome = 'sl_hit'
+          AND exit_ts IS NOT NULL
+          AND exit_ts >= NOW() - ($2 || ' hours')::interval`,
+      [symbol, String(windowHours)],
+    );
+    return Number(rows[0]?.losses ?? 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+// ── Session P&L for a symbol (today UTC) ──────────────────────────
+//
+// Surfaces "what has this symbol done for me today?" — closed wins/losses,
+// realized R sum, and the count + R-at-risk of still-open atlas setups.
+// Designed to flow into `bundle.marketContext.sessionPnl` so the LLM can
+// detect tilt / drawdown days and self-throttle without a hard breaker.
+
+export interface SessionPnlForSymbol {
+  /** Number of setups closed today on this symbol with outcome=tp_hit. */
+  closedWins: number;
+  /** Number of setups closed today on this symbol with outcome=sl_hit. */
+  closedLosses: number;
+  /** Sum of realized_r across all closed setups today on this symbol. */
+  realizedR: number;
+  /** Count of currently armed/triggered_open setups for this symbol. */
+  openCount: number;
+}
+
+/**
+ * Aggregate today's (UTC midnight → now) closed P&L for a symbol plus
+ * the count of still-open setups. Best-effort: errors → zeros.
+ */
+export async function getSessionPnlForSymbol(
+  symbol: string,
+): Promise<SessionPnlForSymbol> {
+  try {
+    const { rows } = await getPool().query<{
+      closed_wins: string;
+      closed_losses: string;
+      realized_r: string | null;
+      open_count: string;
+    }>(
+      `WITH today AS (
+         SELECT * FROM setups
+          WHERE symbol = $1
+            AND ts >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+       )
+       SELECT
+         COUNT(*) FILTER (WHERE status='closed' AND outcome='tp_hit') AS closed_wins,
+         COUNT(*) FILTER (WHERE status='closed' AND outcome='sl_hit') AS closed_losses,
+         COALESCE(SUM(realized_r) FILTER (WHERE status='closed'), 0)::text AS realized_r,
+         COUNT(*) FILTER (WHERE status IN ('armed','triggered_open')) AS open_count
+       FROM today`,
+      [symbol],
+    );
+    const r = rows[0];
+    if (!r) return { closedWins: 0, closedLosses: 0, realizedR: 0, openCount: 0 };
+    return {
+      closedWins: Number(r.closed_wins) || 0,
+      closedLosses: Number(r.closed_losses) || 0,
+      realizedR: Number.parseFloat(String(r.realized_r ?? "0")) || 0,
+      openCount: Number(r.open_count) || 0,
+    };
+  } catch {
+    return { closedWins: 0, closedLosses: 0, realizedR: 0, openCount: 0 };
+  }
+}
+
+// ── Recent setups (with outcome) for bundle.recentSetups ──────────
+//
+// The bundle's `recentSetups[]` needs the outcome/status so the LLM can
+// see which past setups are closed (sl_hit / tp_hit / cancelled / expired)
+// and which are still open. Without this the agent has been observed to
+// hallucinate that a closed setup is still "active" (e.g. quoting its
+// clientSetupId in `analysis` despite activeWatchlist being empty).
+
+export interface RecentSetupForBundle {
+  id: number;
+  symbol: string;
+  ts: string;
+  direction: "long" | "short" | null;
+  grade: string | null;
+  status: string;
+  outcome: "tp_hit" | "sl_hit" | "expired" | "cancelled" | "pending" | null;
+  clientSetupId: string | null;
+}
+
+/**
+ * Last N setups for `symbol`, ordered ts DESC. Returns the fields the
+ * bundle's RecentSetupRef shape needs PLUS `status` and `clientSetupId`
+ * so the LLM cannot mistake a closed row for an active one. Best-effort:
+ * errors → empty array.
+ */
+export async function listRecentSetupsForBundle(
+  symbol: string,
+  limit = 10,
+): Promise<RecentSetupForBundle[]> {
+  const clamped = Math.max(1, Math.min(50, Math.floor(limit) || 10));
+  try {
+    const { rows } = await getPool().query(
+      `SELECT id, symbol, ts, direction, grade, status, outcome,
+              payload->>'clientSetupId' AS client_setup_id
+         FROM setups
+        WHERE symbol = $1
+        ORDER BY ts DESC
+        LIMIT $2`,
+      [symbol, clamped],
+    );
+    return rows.map((r: Record<string, unknown>) => ({
+      id: r.id as number,
+      symbol: r.symbol as string,
+      ts: (r.ts instanceof Date ? r.ts : new Date(r.ts as string)).toISOString(),
+      direction: (r.direction as "long" | "short" | null) ?? null,
+      grade: (r.grade as string | null) ?? null,
+      status: String(r.status ?? "unknown"),
+      outcome: (r.outcome as RecentSetupForBundle["outcome"]) ?? null,
+      clientSetupId: (r.client_setup_id as string | null) ?? null,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+
 
 export type ImprovementCandidateKind =
   | "mistake"
   | "context_gap"
   | "prompt_issue"
   | "tool_gap"
-  | "schema_gap";
+  | "schema_gap"
+  // Phase 6 C6/E4 (2026-05-17): positive-signal kinds rolled up from
+  // deterministic sources (cancelled setups + winning tp_hit lineage),
+  // not from the LLM postmortem arrays. See migration 014.
+  | "positive_self_correction"
+  | "positive_active_mgmt";
 
 export type ImprovementCandidateStatus =
   | "open"
@@ -502,6 +818,7 @@ export interface ActiveWatchlistRow {
   ts: string;
   status: "armed" | "triggered_open";
   direction: string | null;
+  grade: string | null;
   entry: number | null;
   stop: number | null;
   target: number | null;
@@ -521,7 +838,7 @@ export async function listActiveWatchlist(limit = 100): Promise<ActiveWatchlistR
   const clamped = Math.max(1, Math.min(500, Math.floor(limit) || 100));
   try {
     const { rows } = await getPool().query(
-      `SELECT s.id, s.symbol, s.ts, s.status, s.direction,
+      `SELECT s.id, s.symbol, s.ts, s.status, s.direction, s.grade,
               s.entry, s.stop, s.target, s.rr,
               l.event_kind AS last_event_kind,
               l.at         AS last_event_at
@@ -544,6 +861,7 @@ export async function listActiveWatchlist(limit = 100): Promise<ActiveWatchlistR
       ts: (r.ts instanceof Date ? r.ts : new Date(r.ts as string)).toISOString(),
       status: r.status as "armed" | "triggered_open",
       direction: (r.direction as string | null) ?? null,
+      grade: (r.grade as string | null) ?? null,
       entry: (r.entry as number | null) ?? null,
       stop: (r.stop as number | null) ?? null,
       target: (r.target as number | null) ?? null,
@@ -749,6 +1067,13 @@ export interface SetupHistoryFilters {
   dateTo?: Date;
   limit?: number;
   offset?: number;
+  /**
+   * When true, include setups whose payload is flagged as faulty
+   * (`payload.faultyData = 'true'`, written by `db:validate-setups`).
+   * Defaults to false so analytics (winRate, expectancy, sumR, etc.)
+   * exclude rows we already know are bad data.
+   */
+  includeFaulty?: boolean;
 }
 
 export interface SetupHistorySummary {
@@ -808,14 +1133,34 @@ export async function listSetupHistory(filters: SetupHistoryFilters = {}): Promi
     args.push(filters.dateTo);
     where.push(`COALESCE(s.exit_ts, s.ts) <= $${args.length}`);
   }
+  if (!filters.includeFaulty) {
+    where.push(`(s.payload->>'faultyData') IS DISTINCT FROM 'true'`);
+  }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   try {
+    // ── Win/loss classification ────────────────────────────────────────
+    // A `sl_hit` row with realized_r > 0 means the stop was trailed past
+    // entry and the trade exited in profit on the trail — that's a WIN,
+    // not a loss. realized_r ≈ 0 means the stop was moved to break-even
+    // and the trade closed flat — that's BREAKEVEN, not a loss. Only
+    // realized_r < 0 counts as a loss. Same logic applies to
+    // `manual_close` rows so trailed manual exits are accounted correctly.
+    // The epsilon (1e-6) absorbs floating-point noise around exact BE.
     const summarySql = `
       SELECT
         COUNT(*)::int                                                       AS total,
-        COUNT(*) FILTER (WHERE s.outcome = 'tp_hit')::int                   AS wins,
-        COUNT(*) FILTER (WHERE s.outcome = 'sl_hit')::int                   AS losses,
-        COUNT(*) FILTER (WHERE s.outcome = 'manual_close' AND COALESCE(s.realized_r, 0) = 0)::int AS breakeven,
+        COUNT(*) FILTER (
+          WHERE s.outcome = 'tp_hit'
+             OR (s.outcome IN ('sl_hit','manual_close') AND s.realized_r >  1e-6)
+        )::int                                                              AS wins,
+        COUNT(*) FILTER (
+          WHERE s.outcome IN ('sl_hit','manual_close') AND s.realized_r < -1e-6
+        )::int                                                              AS losses,
+        COUNT(*) FILTER (
+          WHERE s.outcome IN ('sl_hit','manual_close')
+            AND s.realized_r IS NOT NULL
+            AND ABS(s.realized_r) <= 1e-6
+        )::int                                                              AS breakeven,
         COUNT(*) FILTER (WHERE s.status  = 'expired')::int                  AS expired,
         COUNT(*) FILTER (WHERE s.status  = 'cancelled')::int                AS cancelled,
         COUNT(*) FILTER (WHERE s.outcome = 'invalidated')::int              AS invalidated,
@@ -1184,3 +1529,155 @@ export async function getTdKeyUsageSummary(
     errors: Number(r.errors ?? 0),
   };
 }
+
+// ─── Symbol Profiles ─────────────────────────────────────────────────────────
+// Named watchlists managed from the dashboard. Activating a profile writes
+// its CSV symbol list into `app_config.SYMBOLS` and flips the is_active flag.
+
+export interface SymbolProfileRow {
+  id: number;
+  name: string;
+  symbols: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function rowToSymbolProfile(r: any): SymbolProfileRow {
+  return {
+    id: Number(r.id),
+    name: String(r.name),
+    symbols: String(r.symbols),
+    isActive: !!r.is_active,
+    createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+    updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+  };
+}
+
+/** Normalize a CSV symbol list: trim whitespace, drop empties, dedupe in order. */
+export function normalizeSymbolsCsv(input: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of String(input || "").split(",")) {
+    const s = part.trim();
+    if (!s) continue;
+    const key = s.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+  }
+  return out.join(",");
+}
+
+export async function listSymbolProfiles(): Promise<SymbolProfileRow[]> {
+  const { rows } = await getPool().query(
+    `SELECT id, name, symbols, is_active, created_at, updated_at
+       FROM symbol_profiles
+       ORDER BY is_active DESC, created_at DESC`,
+  );
+  return rows.map(rowToSymbolProfile);
+}
+
+export async function createSymbolProfile(
+  name: string,
+  symbols: string,
+): Promise<SymbolProfileRow> {
+  const cleanName = String(name || "").trim();
+  const cleanSyms = normalizeSymbolsCsv(symbols);
+  if (!cleanName) throw new Error("name_required");
+  if (!cleanSyms) throw new Error("symbols_required");
+  const { rows } = await getPool().query(
+    `INSERT INTO symbol_profiles (name, symbols)
+       VALUES ($1, $2)
+       RETURNING id, name, symbols, is_active, created_at, updated_at`,
+    [cleanName, cleanSyms],
+  );
+  return rowToSymbolProfile(rows[0]);
+}
+
+export async function updateSymbolProfile(
+  id: number,
+  patch: { name?: string; symbols?: string },
+): Promise<SymbolProfileRow | null> {
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  let i = 1;
+  if (patch.name !== undefined) {
+    const n = String(patch.name).trim();
+    if (!n) throw new Error("name_required");
+    sets.push(`name=$${i++}`);
+    vals.push(n);
+  }
+  if (patch.symbols !== undefined) {
+    const s = normalizeSymbolsCsv(patch.symbols);
+    if (!s) throw new Error("symbols_required");
+    sets.push(`symbols=$${i++}`);
+    vals.push(s);
+  }
+  if (!sets.length) {
+    const { rows } = await getPool().query(
+      `SELECT id, name, symbols, is_active, created_at, updated_at FROM symbol_profiles WHERE id=$1`,
+      [id],
+    );
+    return rows[0] ? rowToSymbolProfile(rows[0]) : null;
+  }
+  sets.push(`updated_at=NOW()`);
+  vals.push(id);
+  const { rows } = await getPool().query(
+    `UPDATE symbol_profiles SET ${sets.join(", ")} WHERE id=$${i}
+       RETURNING id, name, symbols, is_active, created_at, updated_at`,
+    vals,
+  );
+  return rows[0] ? rowToSymbolProfile(rows[0]) : null;
+}
+
+export async function deleteSymbolProfile(id: number): Promise<boolean> {
+  const { rowCount } = await getPool().query(
+    `DELETE FROM symbol_profiles WHERE id=$1`,
+    [id],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Atomically activate a profile: clear is_active on all rows, set it on the
+ * target row, and return the row's symbol list. The caller is responsible
+ * for writing the CSV to `app_config.SYMBOLS` (via writeOverlay) and
+ * triggering a worker restart, so audit + Redis pub/sub flow through the
+ * existing config-change pipeline.
+ */
+export async function activateSymbolProfile(
+  id: number,
+): Promise<SymbolProfileRow | null> {
+  const pool = getPool();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: target } = await client.query(
+      `SELECT id, name, symbols, is_active, created_at, updated_at
+         FROM symbol_profiles WHERE id=$1 FOR UPDATE`,
+      [id],
+    );
+    if (!target.length) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+    await client.query(
+      `UPDATE symbol_profiles SET is_active=FALSE, updated_at=NOW() WHERE is_active=TRUE AND id<>$1`,
+      [id],
+    );
+    const { rows } = await client.query(
+      `UPDATE symbol_profiles SET is_active=TRUE, updated_at=NOW() WHERE id=$1
+         RETURNING id, name, symbols, is_active, created_at, updated_at`,
+      [id],
+    );
+    await client.query("COMMIT");
+    return rowToSymbolProfile(rows[0]);
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+

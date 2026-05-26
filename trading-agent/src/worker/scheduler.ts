@@ -73,6 +73,24 @@ export function start(): void {
       scheduleNext(cfg.TICK_INTERVAL_MS, 0);
       return;
     }
+    // T10 (2026-05-20) — schedule mask. Skip ticking during configured
+    // low-vol IST hours. Re-read cfg each tick so dashboard changes are
+    // picked up without a restart.
+    const live = loadConfig();
+    if (live.skipHoursIstSet.size > 0) {
+      const istHour = Number(
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          hour12: false,
+        }).format(new Date()),
+      );
+      if (live.skipHoursIstSet.has(istHour)) {
+        log.info("scheduler skip (SKIP_HOURS_IST)", { istHour });
+        scheduleNext(cfg.TICK_INTERVAL_MS, 0);
+        return;
+      }
+    }
     const t0 = Date.now();
     try {
       const results = await runPool<string, TickReport>(

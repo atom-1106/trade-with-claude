@@ -1,5 +1,9 @@
 # Trading Agent Workflow Pipeline
 
+> **⚠️ DEPRECATED (Stage 0.4a, 2026-05-17)** — Steps 14 (Trade Execution), 15 (Trade Management) and 16 (Post-Trade), along with the in-memory M1–M7 state tools (`M1_StoreStructure`, `M2_GetActiveStructures`, `M3_UpdateZoneStatus`, `M4_CreateSetup`, `M5_InvalidateSetup`, `M6_GetActiveSetups`, `M7_LogTradeEvent`), have been **removed**. The live worker path is `worker/tick.ts → workflow/orchestrator.ts` (steps 1–9 only) → LLM → `persistArmedSetups` (envelope mode) or `M8_ProposeSetup` / `M9_MutateSetup` (tools mode). The setup state of record lives in Postgres (`setups`, `setup_lineage`), not in any in-memory Map.
+>
+> The sections below describing steps 14–16 and the M1–M7 tools are kept for **historical context only** — do not implement against them.
+
 ## Overview
 
 The Trading Agent processes market analysis through a **17-step sequential pipeline** that chains all **83 tools** in correct dependency order. Each step only receives the tools it needs, and results flow forward through accumulated state. **Gate steps** can abort the pipeline early if critical conditions aren't met.

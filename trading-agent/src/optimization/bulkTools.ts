@@ -35,7 +35,9 @@ import {
   executeStep11_RiskCalculation,
   executeStep12_ExecutionSafety,
   executeStep13_ScoringVerdict,
-  executeStep14_TradeExecution,
+  // executeStep14_TradeExecution removed in Stage 0.4a — in-memory state
+  // tools it relied on (M4/M7) are gone; setup creation now flows through
+  // M8_ProposeSetup or the envelope path.
 } from "../workflow/steps/index.js";
 
 import type { PipelineConfig, PipelineState } from "../workflow/types.js";
@@ -237,11 +239,7 @@ export function bulkScoringVerdict(args: any) {
   return formatResult({ step: "ScoringVerdict", ...result });
 }
 
-export function bulkTradeExecution(args: any) {
-  const config = sessionConfig ?? buildConfig(args);
-  const result = executeStep14_TradeExecution(config, sessionState);
-  return formatResult({ step: "TradeExecution", ...result });
-}
+// bulkTradeExecution removed in Stage 0.4a (depended on deleted executeStep14_TradeExecution).
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Run custom step range — e.g. steps 3-8 for just market analysis
@@ -261,7 +259,6 @@ const STEP_MAP: Record<number, (config: PipelineConfig, state: PipelineState) =>
   11: executeStep11_RiskCalculation,
   12: executeStep12_ExecutionSafety,
   13: executeStep13_ScoringVerdict,
-  14: executeStep14_TradeExecution,
 };
 
 export function bulkRunSteps(args: { from: number; to: number } & Record<string, any>) {

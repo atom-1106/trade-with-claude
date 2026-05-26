@@ -145,12 +145,14 @@ describe("evaluateOutcome", () => {
     expect(r?.realizedR).toBeCloseTo(2);
   });
 
-  it("returns invalidated when both levels hit in same candle", () => {
+  it("tiebreaker picks sl_hit when both levels hit in same candle (open equidistant)", () => {
+    // candle(94,111) → open=102.5; |open-stop(95)|=7.5 == |open-target(110)|=7.5
+    // distToStop <= distToTarget → sl_hit wins the tie
     const r = evaluateOutcome(
       { direction: "long", entry: 100, stop: 95, target: 110 },
       candle(94, 111),
     );
-    expect(r).toEqual({ outcome: "invalidated", exitPrice: 100, realizedR: null });
+    expect(r).toEqual({ outcome: "sl_hit", exitPrice: 95, realizedR: -1 });
   });
 
   it("returns invalidated for zero-risk degenerate setup", () => {
@@ -163,6 +165,55 @@ describe("evaluateOutcome", () => {
 
   it("returns null when entry/stop/target/direction are missing", () => {
     expect(evaluateOutcome({ direction: null, entry: null, stop: null, target: null }, candle(0, 100))).toBeNull();
+  });
+
+  // ── Trailed-stop wins (Phase 2.5c — original-risk baseline) ──────────
+
+  it("long: trailed-stop above entry exits as POSITIVE R against original risk", () => {
+    // Entry 100, original SL 95 (risk = 5). Trail moved SL to 105 (5 above entry).
+    // Candle wicks down to 104, hitting the trailed stop. With originalRisk=5,
+    // realised R should be (105 - 100) / 5 = +1.0, NOT -1.
+    const r = evaluateOutcome(
+      { direction: "long", entry: 100, stop: 105, target: 130 },
+      candle(104, 108),
+      5,
+    );
+    expect(r?.outcome).toBe("sl_hit");
+    expect(r?.exitPrice).toBe(105);
+    expect(r?.realizedR).toBeCloseTo(1.0);
+  });
+
+  it("short: trailed-stop below entry exits as POSITIVE R against original risk", () => {
+    // Entry 100, original SL 105 (risk = 5). Trail moved SL down to 95.
+    // Candle wicks up to 96, hitting the trailed stop. realised R = (100 - 95)/5 = +1.
+    const r = evaluateOutcome(
+      { direction: "short", entry: 100, stop: 95, target: 70 },
+      candle(92, 96),
+      5,
+    );
+    expect(r?.outcome).toBe("sl_hit");
+    expect(r?.exitPrice).toBe(95);
+    expect(r?.realizedR).toBeCloseTo(1.0);
+  });
+
+  it("long: SL tightened toward entry but still below — fractional loss", () => {
+    // Entry 100, original SL 90 (risk = 10). Trail tightened SL to 96 (still below entry).
+    // Loss = (96 - 100)/10 = -0.4 R, NOT -1R.
+    const r = evaluateOutcome(
+      { direction: "long", entry: 100, stop: 96, target: 130 },
+      candle(95, 99),
+      10,
+    );
+    expect(r?.outcome).toBe("sl_hit");
+    expect(r?.realizedR).toBeCloseTo(-0.4);
+  });
+
+  it("legacy: omitting originalRisk falls back to live-risk baseline (always -1 on SL hit)", () => {
+    const r = evaluateOutcome(
+      { direction: "long", entry: 100, stop: 95, target: 110 },
+      candle(94, 102),
+    );
+    expect(r).toEqual({ outcome: "sl_hit", exitPrice: 95, realizedR: -1 });
   });
 });
 
@@ -285,7 +336,9 @@ describe("detectOutcomes", () => {
     expect(out.failed[0]?.setupId).toBe(42);
   });
 
-  it("emits invalidated outcome when both TP and SL straddle the same candle", async () => {
+  it("tiebreaker picks sl_hit when both TP and SL straddle the same candle", async () => {
+    // candle(94,111) → open=102.5; |open-stop(95)|=7.5 == |open-target(110)|=7.5
+    // distToStop <= distToTarget → sl_hit wins the tie
     const { calls } = installLineageSpy();
     _setOutcomeJobDeps({
       listTriggeredOpen: vi.fn(async () => [longRow]),
@@ -299,8 +352,8 @@ describe("detectOutcomes", () => {
     });
     await new Promise((r) => setImmediate(r));
 
-    expect(out.closed[0]?.outcome).toBe("invalidated");
-    expect(out.closed[0]?.realizedR).toBeNull();
-    expect(calls[0]?.payload.outcome).toBe("invalidated");
+    expect(out.closed[0]?.outcome).toBe("sl_hit");
+    expect(out.closed[0]?.realizedR).toBe(-1);
+    expect(calls[0]?.payload.outcome).toBe("sl_hit");
   });
 });

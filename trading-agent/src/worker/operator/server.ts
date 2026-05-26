@@ -81,6 +81,9 @@ export function createOperatorHandler(control: WorkerControl) {
     try {
       // ── Static dashboard ───────────────────────────────────────────────
       if (method === "GET" && (path === "/" || path === "/index.html")) {
+        // The HTML inlines the entire client JS, so a stale cached page
+        // means stale JS forever. Force the browser to revalidate.
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
         sendText(res, 200, "text/html; charset=utf-8", OPERATOR_DASHBOARD_HTML);
         return;
       }

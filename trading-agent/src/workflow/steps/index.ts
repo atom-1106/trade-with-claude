@@ -1,11 +1,12 @@
 /**
  * Step Barrel Export
- * All 17 pipeline steps (Step 0-16) in execution order.
- * 
- * Step 0:  Multi-symbol scan (optional pre-step)
- * Steps 1-14: Main analysis pipeline (83 tools)
- * Step 15: Trade management loop (post-entry)
- * Step 16: Post-trade analysis (after exit)
+ * Steps 0-13 of the legacy pipeline (Stage 0.4a — 2026-05-17).
+ *
+ * Steps 14 (trade execution), 15 (trade management) and 16 (post-trade)
+ * were removed because they depended on the in-memory M-category state
+ * tools (also deleted) and were never reached by the live worker tick.
+ * The current worker path is: `worker/tick.ts → workflow/orchestrator.ts`
+ * (steps 1-9 only) → LLM → `persistArmedSetups` or `M8_ProposeSetup`.
  */
 
 export { executeStep0_MultiSymbolScan, type MultiSymbolScanInput } from "./step00-multi-symbol-scan.js";
@@ -22,6 +23,3 @@ export { executeStep10_EntryConfirmation } from "./step10-entry-confirmation.js"
 export { executeStep11_RiskCalculation } from "./step11-risk-calculation.js";
 export { executeStep12_ExecutionSafety } from "./step12-execution-safety.js";
 export { executeStep13_ScoringVerdict } from "./step13-scoring-verdict.js";
-export { executeStep14_TradeExecution } from "./step14-trade-execution.js";
-export { executeStep15_TradeManagement, type TradeManagementInput } from "./step15-trade-management.js";
-export { executeStep16_PostTrade, type PostTradeInput } from "./step16-post-trade.js";

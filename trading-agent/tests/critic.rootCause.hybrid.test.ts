@@ -65,6 +65,12 @@ function makeDeps(opts: {
       if (opts.loadThrows) throw new Error("db down");
       return opts.rows;
     },
+    // The hybrid layer also fetches the structured postmortem row directly
+    // (lineage payload only carries *_count, not the class arrays). Tests
+    // here exercise the lineage-only path: returning null forces the layer
+    // to fall back to the lineage payload, which is the legacy shape these
+    // tests already assert against.
+    loadPostmortem: async () => null,
     searchPattern: async () => {
       if (opts.patternThrows) throw new Error("never thrown — client never throws");
       return opts.pattern ?? { results: [], pattern_lookup_unavailable: true };
@@ -197,6 +203,7 @@ describe("buildRootCauseSynthesis", () => {
         prompt_issues: [], tool_gaps: [], schema_gaps: [],
         outcome: "sl_hit",
       })],
+      loadPostmortem: async () => null,
       searchPattern: async (req) => {
         captured.query = req.query;
         captured.filters = req.filters;

@@ -86,9 +86,23 @@ def build_episode(event: Mapping[str, Any]) -> Episode | None:
     event_kind = event.get("eventKind")
     if not isinstance(event_kind, str):
         return None
-    setup_id = event.get("setupId")
-    version = event.get("version")
-    if not isinstance(setup_id, int) or not isinstance(version, int):
+    # The TS-side `appendSetupLineage` serialises setupId/version as strings
+    # (DB autonumber → string). Accept both int and numeric-string forms.
+    def _coerce_int(v: Any) -> int | None:
+        if isinstance(v, bool):
+            return None
+        if isinstance(v, int):
+            return v
+        if isinstance(v, str) and v.strip().lstrip("-").isdigit():
+            try:
+                return int(v)
+            except ValueError:
+                return None
+        return None
+
+    setup_id = _coerce_int(event.get("setupId"))
+    version = _coerce_int(event.get("version"))
+    if setup_id is None or version is None:
         return None
     at_str = event.get("at")
     if not isinstance(at_str, str):

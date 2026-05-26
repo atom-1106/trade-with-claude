@@ -7,7 +7,10 @@
 import { clusterSigLayerA } from "../../clustering/signature.js";
 import type { InvariantRule, RuleFinding } from "./rule.js";
 
-const FILE_STATE = "src/tools/state/index.ts";
+// Stage 0.4a: legacy in-memory `src/tools/state/index.ts` was deleted; the
+// closest live attribution for setup-lifecycle findings is the envelope
+// persistence wrapper which still applies all mutations of record.
+const FILE_STATE = "src/worker/agentSetupPersistence.ts";
 
 interface ManagementSeq {
   setupId: string;

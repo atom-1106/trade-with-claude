@@ -31,8 +31,9 @@
 
 export { runPipeline, runSingleStep, getStepInfo, getAllSteps, PIPELINE_STEPS } from "./orchestrator.js";
 export { executeStep0_MultiSymbolScan } from "./steps/step00-multi-symbol-scan.js";
-export { executeStep15_TradeManagement } from "./steps/step15-trade-management.js";
-export { executeStep16_PostTrade } from "./steps/step16-post-trade.js";
+// Phase 0 / Stage 0.4a (2026-05-17): step15/step16 deleted (the in-memory
+// trade-management + post-trade flow was superseded by the deterministic
+// outcomeJob + postmortemJob pipeline). Exports removed to unblock tsc.
 export type {
   PipelineConfig,
   PipelineState,
@@ -47,5 +48,3 @@ export type {
   NewsEvent,
 } from "./types.js";
 export type { MultiSymbolScanInput } from "./steps/step00-multi-symbol-scan.js";
-export type { TradeManagementInput } from "./steps/step15-trade-management.js";
-export type { PostTradeInput } from "./steps/step16-post-trade.js";

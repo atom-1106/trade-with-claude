@@ -16,6 +16,10 @@ beforeEach(() => {
   process.env.TWELVEDATA_API_KEY = "demo";
   process.env.GRAPHITI_PROJECTOR_URL = "http://test-projector:8765";
   process.env.GRAPHITI_QUERY_TIMEOUT_MS = "200";
+  // 2026-05-15: searchGraphiti short-circuits to an empty-but-available
+  // response when GRAPHITI_ENABLED=false. These tests exercise the fetch
+  // path explicitly, so force the flag on for the suite.
+  process.env.GRAPHITI_ENABLED = "true";
   _resetConfig();
 });
 
@@ -23,6 +27,7 @@ afterEach(() => {
   _setGraphitiFetch(null);
   delete process.env.GRAPHITI_PROJECTOR_URL;
   delete process.env.GRAPHITI_QUERY_TIMEOUT_MS;
+  delete process.env.GRAPHITI_ENABLED;
 });
 
 function jsonResponse(body: unknown, status = 200): Response {

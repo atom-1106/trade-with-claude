@@ -56,6 +56,11 @@ export const UNCERTAINTY_FLAGS = [
   "low_volume_confirmation",
   "news_window_proximate",
   "regime_transition",
+  // P0-5 (2026-05-14 forensics) — explicit override for the session-open
+  // lockout. The agent sets this when it has independent evidence the
+  // open spike is benign (e.g. macro news already digested, no pending
+  // event in the window). Persistence layer honours it as a bypass.
+  "event_window_ok",
 ] as const;
 export type UncertaintyFlag = typeof UNCERTAINTY_FLAGS[number];
 
@@ -86,14 +91,21 @@ const ArmedSetup = z.object({
   clientSetupId: z.string().min(1).max(40),
   symbol: z.string().min(1),
   direction: z.enum(DIRECTION_VALUES),
-  trigger: Trigger,
-  /** Planned entry once trigger fires. Can equal trigger.level. */
+  /**
+   * @deprecated No longer used by the execution engine. Entry price IS the
+   * activation level — a setup activates when a candle's range contains it:
+   * candle.low <= entry <= candle.high. Works for all order types
+   * (Sell Limit, Sell Stop, Buy Limit, Buy Stop). Kept optional for
+   * backward compatibility with in-flight DB rows.
+   */
+  trigger: Trigger.optional(),
+  /** Entry price. Also the activation level — setup activates when price touches this. */
   entry: z.number().finite().positive(),
   stopLoss: z.number().finite().positive(),
   takeProfit: z.number().finite().positive(),
   /** TP/SL ratio in R units. Surfaced for dashboard display + sanity. */
   riskRewardR: z.number().finite().positive(),
-  /** Setup auto-cancels at this ISO timestamp if trigger never fires. */
+  /** Setup auto-cancels at this ISO timestamp if entry is never touched. */
   expiresAt: z.string().datetime(),
   /** Concise rationale ≤ 280 chars. Cite evidence ids from the bundle. */
   rationale: z.string().min(1).max(280),
@@ -106,13 +118,13 @@ const SetupMutation = z.object({
   /** References an existing setup (either prior `clientSetupId` or DB id as string). */
   targetId: z.string().min(1).max(64),
   action: z.enum(MUTATION_ACTIONS),
-  /** Required when action="update"; ignored for "cancel". */
+  /** Required when action="update"; ignored for "cancel".
+   *  Note: `entry` cannot be changed once a setup is created. */
   patch: z
     .object({
       stopLoss: z.number().finite().positive().optional(),
       takeProfit: z.number().finite().positive().optional(),
       expiresAt: z.string().datetime().optional(),
-      trigger: Trigger.optional(),
     })
     .optional(),
   reason: z.string().min(1).max(280),

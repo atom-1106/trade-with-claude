@@ -17,8 +17,12 @@
  *        - `close_below`  : candle.close < level.
  *      → mark `payload.triggered:true`, publish `{kind:"triggered"}`.
  *
- * "Active" = `payload.atlas === true` AND none of `payload.cancelled`,
- * `payload.triggered`, `payload.expired` are truthy. Symbol-scoped query.
+ * "Active" = `payload.atlas === true` AND `status = 'armed'`. The status
+ * column is the authoritative state machine (set by setupLineage); the
+ * legacy `payload.cancelled/triggered/expired` flags are only written by
+ * envelope-mode mutations and are NOT set by tools-mode cancels — relying
+ * on them caused #327/#331 to be re-triggered after the agent cancelled
+ * them via M9_MutateSetup (tools-mode). Symbol-scoped query.
  *
  * Per-row try/catch: a bad row never blocks the rest of the batch.
  * Publish failures are swallowed (DB write already succeeded).
@@ -68,6 +72,9 @@ interface RawArmedRow {
   id: number;
   symbol: string;
   ts: string | Date | null;
+  entry: number | null;
+  stop: number | null;
+  target: number | null;
   payload: Record<string, unknown> | null;
 }
 
@@ -89,13 +96,11 @@ function realDeps(): ReevaluatorDeps {
   return {
     listActive: async (symbol) => {
       const { rows } = await getPool().query(
-        `SELECT id, symbol, ts, payload
+        `SELECT id, symbol, ts, entry, stop, target, payload
            FROM setups
           WHERE symbol = $1
+            AND status = 'armed'
             AND payload->>'atlas' = 'true'
-            AND COALESCE(payload->>'cancelled','') <> 'true'
-            AND COALESCE(payload->>'triggered','') <> 'true'
-            AND COALESCE(payload->>'expired','')   <> 'true'
           ORDER BY ts DESC
           LIMIT 200`,
         [symbol],
@@ -104,6 +109,9 @@ function realDeps(): ReevaluatorDeps {
         id: r.id as number,
         symbol: r.symbol as string,
         ts: (r.ts as string | Date | null) ?? null,
+        entry: (r.entry as number | null) ?? null,
+        stop: (r.stop as number | null) ?? null,
+        target: (r.target as number | null) ?? null,
         payload: (r.payload as Record<string, unknown> | null) ?? null,
       }));
     },
@@ -123,47 +131,30 @@ function getDeps(): ReevaluatorDeps {
   return depsOverride ?? realDeps();
 }
 
-// ── Trigger evaluation ────────────────────────────────────────────────
+// ── Entry-touch evaluation ─────────────────────────────────────────────
+//
+// A setup activates when price TOUCHES the entry level. The check is
+// purely based on whether the candle's price range contains the entry:
+//
+//   candle.low <= entry <= candle.high
+//
+// This works for all four pending-order types regardless of whether
+// entry is above or below current market price at arm time:
+//   Sell Limit  (SHORT, entry above market) — price rallies up to it
+//   Sell Stop   (SHORT, entry below market) — price breaks down to it
+//   Buy Limit   (LONG,  entry below market) — price drops down to it
+//   Buy Stop    (LONG,  entry above market) — price rallies up to it
+//
+// Eliminates ghost triggers like "close_below" which fired instantly
+// because price was already below entry when the setup was created.
 
-interface TriggerSpec {
-  type: "price_touch" | "price_break" | "close_above" | "close_below";
-  level: number;
-  epsilon?: number;
-}
-
-function isTriggerSpec(v: unknown): v is TriggerSpec {
-  if (!v || typeof v !== "object") return false;
-  const o = v as Record<string, unknown>;
-  if (typeof o.type !== "string") return false;
-  if (typeof o.level !== "number" || !Number.isFinite(o.level)) return false;
-  return o.type === "price_touch" || o.type === "price_break"
-      || o.type === "close_above" || o.type === "close_below";
-}
-
-/** Direction-agnostic check: does the candle satisfy the trigger? */
-export function evaluateTrigger(trigger: TriggerSpec, candle: OHLC, direction: "long" | "short" | null): boolean {
-  const { type, level } = trigger;
-  const eps = trigger.epsilon && trigger.epsilon > 0 ? trigger.epsilon : 0;
-
-  switch (type) {
-    case "price_touch":
-      // Candle range straddles the level (wick counts).
-      return candle.low <= level && candle.high >= level;
-
-    case "price_break": {
-      // For longs we want a break ABOVE level+eps; for shorts BELOW level-eps.
-      // If direction is unknown, accept either side that exceeds the cushion.
-      if (direction === "long")  return candle.high >= level + eps;
-      if (direction === "short") return candle.low  <= level - eps;
-      return candle.high >= level + eps || candle.low <= level - eps;
-    }
-
-    case "close_above":
-      return candle.close > level;
-
-    case "close_below":
-      return candle.close < level;
-  }
+/** Returns true when a candle's price range contains the entry level. */
+export function entryTouched(
+  _direction: "long" | "short" | null,
+  entry: number,
+  candle: OHLC,
+): boolean {
+  return candle.low <= entry && entry <= candle.high;
 }
 
 // ── Public entry ──────────────────────────────────────────────────────
@@ -238,11 +229,39 @@ export async function reevaluateAtlasSetups(
       if (typeof expiresAtRaw === "string") {
         const expiresAt = Date.parse(expiresAtRaw);
         if (Number.isFinite(expiresAt) && expiresAt <= now.getTime()) {
+          // C7 (2026-05-17, Phase 5) — measure the closest approach price
+          // ever made to the never-filled entry during the setup's life.
+          // Persisted so the postmortem layer can tag `expired_near_miss`
+          // (when distance ≤ 0.5×spread). Calculated here because we
+          // already have the candle window AND the (typed) entry price.
+          const entryForApproach = typeof row.entry === "number" && Number.isFinite(row.entry)
+            ? row.entry
+            : (typeof payload.entry === "number" && Number.isFinite(payload.entry)
+              ? (payload.entry as number)
+              : null);
+          let nearestApproachFromEntry: number | null = null;
+          if (entryForApproach != null) {
+            let best = Infinity;
+            for (const c of candidates) {
+              const lo = Number(c.low);
+              const hi = Number(c.high);
+              if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
+              if (lo <= entryForApproach && entryForApproach <= hi) {
+                best = 0;
+                break;
+              }
+              const d = entryForApproach < lo ? lo - entryForApproach : entryForApproach - hi;
+              if (d < best) best = d;
+            }
+            if (Number.isFinite(best)) nearestApproachFromEntry = best;
+          }
+
           await deps.patchPayload(row.id, {
             expired: true,
             expiredAt: now.toISOString(),
             expiredRunId: input.runId,
             lastReevalTs: lastSweepTs,
+            nearestApproachFromEntry,
           });
 
           // Phase 2.5a — lineage row for re-evaluator-driven expiry.
@@ -256,6 +275,7 @@ export async function reevaluateAtlasSetups(
               clientSetupId,
               expiresAt: typeof expiresAtRaw === "string" ? expiresAtRaw : null,
               expiredAt: now.toISOString(),
+              nearestApproachFromEntry,
             },
           });
 
@@ -280,23 +300,118 @@ export async function reevaluateAtlasSetups(
         }
       }
 
-      // Trigger evaluation — sequential walk; FIRST candle in the sweep
-      // window that satisfies the trigger wins. This closes the gap where
-      // a wick between ticks would be missed forever by the old single-
-      // candle path.
-      if (!isTriggerSpec(payload.trigger)) {
-        // Even with no trigger spec we still advance the checkpoint so we
-        // don't keep re-scanning the same window.
-        await deps.patchPayload(row.id, { lastReevalTs: lastSweepTs });
-        continue;
+      // H3 part 2 (audit-fix-plan-may26) — staleness_floor_breached
+      // auto-cancel. Atlas's "patience" anti-pattern: a setup armed 90+
+      // minutes ago that price never came within `1.5 × ltfAtr` of is
+      // almost certainly invalidated by regime drift; holding it open
+      // gives the LLM something to "manage" that has no business
+      // existing. Cancel it via the expired path (so postmortem layer
+      // sees it) with an explicit `cancelReason` distinguishing it from
+      // true expiry.
+      const ltfAtrPersisted = typeof payload.atr1m === "number" && Number.isFinite(payload.atr1m)
+        ? (payload.atr1m as number)
+        : null;
+      const createdAtMs = createdMs;
+      const ageMs = now.getTime() - createdAtMs;
+      const STALENESS_AGE_MS = 90 * 60_000;
+      if (
+        Number.isFinite(createdAtMs)
+        && createdAtMs > 0
+        && ageMs >= STALENESS_AGE_MS
+        && ltfAtrPersisted != null
+        && ltfAtrPersisted > 0
+      ) {
+        const entryForApproach = typeof row.entry === "number" && Number.isFinite(row.entry)
+          ? row.entry
+          : (typeof payload.entry === "number" && Number.isFinite(payload.entry)
+            ? (payload.entry as number)
+            : null);
+        if (entryForApproach != null) {
+          // Scan ALL candles since arm (not just post-checkpoint) so a
+          // setup that never had its checkpoint advanced still gets a
+          // valid nearest-approach reading.
+          const sinceArm = sweep.filter((c) => tsMs(c) >= createdAtMs);
+          let nearest = Infinity;
+          for (const c of sinceArm) {
+            const lo = Number(c.low);
+            const hi = Number(c.high);
+            if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
+            if (lo <= entryForApproach && entryForApproach <= hi) { nearest = 0; break; }
+            const d = entryForApproach < lo ? lo - entryForApproach : entryForApproach - hi;
+            if (d < nearest) nearest = d;
+          }
+          const floor = 1.5 * ltfAtrPersisted;
+          if (Number.isFinite(nearest) && nearest > floor) {
+            await deps.patchPayload(row.id, {
+              expired: true,
+              expiredAt: now.toISOString(),
+              expiredRunId: input.runId,
+              lastReevalTs: lastSweepTs,
+              nearestApproachFromEntry: nearest,
+              cancelReason: "staleness_floor_breached",
+            });
+            void appendSetupLineage({
+              setupId: row.id,
+              eventKind: "cancelled",
+              runId: input.runId,
+              source: "reevaluator",
+              payload: {
+                symbol: row.symbol,
+                clientSetupId,
+                cancelledAt: now.toISOString(),
+                cancelReason: "staleness_floor_breached",
+                ageMinutes: Math.round(ageMs / 60_000),
+                nearestApproachFromEntry: nearest,
+                ltfAtr: ltfAtrPersisted,
+                floor,
+              },
+            });
+            try {
+              await deps.publish(channels.setups, {
+                kind: "expired",
+                source: "llm_agent",
+                id: row.id,
+                clientSetupId,
+                symbol: row.symbol,
+                expiredAt: now.toISOString(),
+                cancelReason: "staleness_floor_breached",
+              });
+            } catch (pubErr) {
+              log.warn("reevaluateAtlasSetups: publish staleness-cancel failed", {
+                symbol: input.symbol,
+                setupId: row.id,
+                error: (pubErr as Error).message,
+              });
+            }
+            result.expired.push({ setupId: row.id, clientSetupId, kind: "expired" });
+            continue;
+          }
+        }
       }
+
+      // Entry-touch walk — sequential; FIRST candle whose price range
+      // CONTAINS the entry level activates the setup.
+      // Works for all order types: Sell Limit, Sell Stop, Buy Limit, Buy Stop.
       const direction = payload.direction === "long" || payload.direction === "short"
         ? payload.direction
         : null;
 
+      // Resolve entry: prefer DB column (typed number) over payload string.
+      const entryPrice = typeof row.entry === "number" && Number.isFinite(row.entry)
+        ? row.entry
+        : (typeof payload.entry === "number" && Number.isFinite(payload.entry)
+          ? payload.entry as number
+          : null);
+
+      if (entryPrice == null) {
+        // Cannot evaluate without an entry price — advance checkpoint only.
+        await deps.patchPayload(row.id, { lastReevalTs: lastSweepTs });
+        continue;
+      }
+
       let firedAt: OHLC | null = null;
       for (const c of candidates) {
-        if (evaluateTrigger(payload.trigger, c, direction)) {
+        if (entryTouched(direction, entryPrice, c)) {
           firedAt = c;
           break;
         }

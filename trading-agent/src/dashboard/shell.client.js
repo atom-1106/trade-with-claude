@@ -156,7 +156,7 @@
       });
   }
 
-  function renderOpKpis(status, rows) {
+  function renderOpKpis(status, rows, rejections, watchlist) {
     var box = $("#op-kpis");
     if (!box) return;
     if (!status) {
@@ -170,16 +170,60 @@
         ? "Running"
         : "Stopped";
     var schedKind = status.paused ? "warn" : status.running ? "ok" : "crit";
-    var trade = 0,
-      gate = 0,
+    var gate = 0,
       err = 0,
       noTrade = 0;
     (rows || []).forEach(function (r) {
-      if (r.verdict === "TRADE") trade++;
-      else if (r.verdict === "error") err++;
+      if (r.verdict === "error") err++;
       else if (String(r.verdict || "").indexOf("gate") === 0) gate++;
       else if (r.verdict === "NO_TRADE") noTrade++;
     });
+    // Active = currently armed/triggered_open in DB (same source as the
+    // Active Watchlist tab). The previous KPI counted symbols whose
+    // *latest tick* verdict was TRADE, which diverged from the watchlist
+    // whenever a setup was insta-cancelled or aged-out by the next tick.
+    var watchSetups =
+      (watchlist && watchlist.setups) ||
+      (Array.isArray(watchlist) ? watchlist : []);
+    var activeCount = watchSetups.length;
+    var armedCount = 0,
+      openCount = 0;
+    watchSetups.forEach(function (s) {
+      if (s && s.status === "triggered_open") openCount++;
+      else if (s && s.status === "armed") armedCount++;
+    });
+    var activeSub =
+      activeCount === 0
+        ? "none in watchlist"
+        : armedCount + " armed · " + openCount + " open";
+    var activeKind = activeCount > 0 ? "ok" : "muted";
+    var rjCounts = (rejections && rejections.counts) || {};
+    var rjTotal = 0;
+    var rjBits = [];
+    Object.keys(rjCounts).forEach(function (kk) {
+      rjTotal += rjCounts[kk] || 0;
+    });
+    var rjOrder = [
+      "rr_below_threshold",
+      "stop_too_tight",
+      "duplicate_same_direction",
+      "insert_failed",
+    ];
+    rjOrder.forEach(function (kk) {
+      if (rjCounts[kk]) {
+        var lbl =
+          kk === "rr_below_threshold"
+            ? "low RR"
+            : kk === "stop_too_tight"
+              ? "tight stop"
+              : kk === "duplicate_same_direction"
+                ? "dup dir"
+                : "insert err";
+        rjBits.push(rjCounts[kk] + " " + lbl);
+      }
+    });
+    var rjSub = rjBits.length ? rjBits.join(" · ") : "no rejections (1h)";
+    var rjKind = rjTotal > 0 ? "warn" : "muted";
     box.innerHTML =
       "" +
       '<div class="kpi ' +
@@ -194,9 +238,20 @@
       '</div><div class="ks">' +
       status.maxConcurrency +
       " concurrent</div></div>" +
-      '<div class="kpi ok"><div class="kt">trades live</div><div class="kv">' +
-      trade +
-      '</div><div class="ks">setups armed</div></div>' +
+      '<div class="kpi ' +
+      activeKind +
+      '"><div class="kt">active setups</div><div class="kv">' +
+      activeCount +
+      '</div><div class="ks">' +
+      activeSub +
+      "</div></div>" +
+      '<div class="kpi ' +
+      rjKind +
+      '"><div class="kt">rejected</div><div class="kv">' +
+      rjTotal +
+      '</div><div class="ks">' +
+      rjSub +
+      "</div></div>" +
       '<div class="kpi warn"><div class="kt">blocked</div><div class="kv">' +
       gate +
       '</div><div class="ks">gate stops</div></div>' +
@@ -267,6 +322,81 @@
         sym.innerHTML = html;
       }
     }
+  }
+
+  function renderOpRejections(rj) {
+    var box = $("#op-rejections");
+    if (!box) return;
+    var items = (rj && rj.items) || [];
+    if (!items.length) {
+      box.innerHTML =
+        '<div class="empty"><div class="ti">No rejections in the last hour</div></div>';
+      return;
+    }
+    var html = "";
+    items.slice(0, 8).forEach(function (it) {
+      var reason = String(it.reason || "unknown");
+      var kind =
+        reason === "rr_below_threshold"
+          ? "warn"
+          : reason === "stop_too_tight"
+            ? "warn"
+            : reason === "duplicate_same_direction"
+              ? "muted"
+              : "crit";
+      var lbl =
+        reason === "rr_below_threshold"
+          ? "low RR"
+          : reason === "stop_too_tight"
+            ? "tight stop"
+            : reason === "duplicate_same_direction"
+              ? "dup direction"
+              : reason === "insert_failed"
+                ? "insert err"
+                : reason;
+      var detail = "";
+      if (
+        reason === "rr_below_threshold" &&
+        it.rr != null &&
+        it.minRr != null
+      ) {
+        detail =
+          "R=" +
+          Number(it.rr).toFixed(2) +
+          " < min " +
+          Number(it.minRr).toFixed(2);
+      } else if (it.message) {
+        detail = String(it.message).slice(0, 80);
+      }
+      var tsMs = it.ts ? Date.parse(it.ts) : 0;
+      html +=
+        '<div class="srow" title="' +
+        (it.message ? String(it.message).replace(/"/g, "&quot;") : "") +
+        '">' +
+        '<div class="sleft">' +
+        '<span class="dot-' +
+        kind +
+        '"></span>' +
+        "<b>" +
+        (it.symbol || "?") +
+        "</b>" +
+        '<span class="vbadge ' +
+        kind +
+        '">' +
+        lbl +
+        "</span>" +
+        (it.direction
+          ? '<span class="badge layer">' + it.direction + "</span>"
+          : "") +
+        '<span style="margin-left:6px;color:var(--muted);font-size:11px">' +
+        detail +
+        "</span>" +
+        "</div>" +
+        '<div class="sright">' +
+        (tsMs ? fmtAgo(new Date(tsMs).toISOString()) : "") +
+        "</div></div>";
+    });
+    box.innerHTML = html;
   }
 
   function renderCriticKpis(stats, findings) {
@@ -369,8 +499,11 @@
     Promise.all([
       fetchJson(OPERATOR_URL + "api/status"),
       fetchJson(OPERATOR_URL + "api/symbols"),
+      fetchJson("/api/setups/rejections?limit=20&sinceMs=3600000"),
+      fetchJson("/api/setups/watchlist"),
     ]).then(function (rs) {
-      renderOpKpis(rs[0], rs[1]);
+      renderOpKpis(rs[0], rs[1], rs[2], rs[3]);
+      renderOpRejections(rs[2]);
     });
     if (CRITIC_URL) {
       Promise.all([
@@ -973,12 +1106,17 @@
         CFG_FIELDS_BY_KEY[f.key] = f;
       });
     });
-    // Detach the TwelveData keys card before nuking innerHTML so we don't
-    // destroy it (we relocated it into Data Providers on a prior render).
+    // Detach the TwelveData keys + Symbol Profiles cards before nuking
+    // innerHTML so we don't destroy them (we relocated them into their
+    // host groups on a prior render).
     var tdkGroup = document.getElementById("tdk-group");
+    var spcGroup = document.getElementById("spc-group");
     var cfgWrap = document.getElementById("cfg-wrap");
     if (tdkGroup && tdkGroup.parentNode) {
       tdkGroup.parentNode.removeChild(tdkGroup);
+    }
+    if (spcGroup && spcGroup.parentNode) {
+      spcGroup.parentNode.removeChild(spcGroup);
     }
     var html = "";
     snap.groups.forEach(function (g) {
@@ -999,6 +1137,22 @@
       } else if (cfgWrap) {
         tdkGroup.classList.remove("nested");
         cfgWrap.insertBefore(tdkGroup, groupsBox);
+      }
+    }
+
+    // Relocate the Symbol Profiles manager inside the Trading Profile &
+    // Symbols group so it sits next to the SYMBOLS field it controls. Fall
+    // back to the cfg wrap if the host group is missing.
+    var tpsBody = document.querySelector(
+      '[data-cf-grp="Trading Profile & Symbols"] > .gbody',
+    );
+    if (spcGroup) {
+      if (tpsBody) {
+        spcGroup.classList.add("nested");
+        tpsBody.insertBefore(spcGroup, tpsBody.firstChild);
+      } else if (cfgWrap) {
+        spcGroup.classList.remove("nested");
+        cfgWrap.insertBefore(spcGroup, groupsBox);
       }
     }
 
@@ -1388,6 +1542,7 @@
         applySnapshot(snap);
       });
     loadTdKeys();
+    loadSpcProfiles();
     loadAuditLog();
   }
 
@@ -2024,6 +2179,392 @@
       });
   }
 
+  // ── Symbol Profiles (SPC) ───────────────────────────────────────────
+  var SPC = { profiles: [], formOpen: false, editId: null };
+
+  function spcEsc(s) {
+    s = s == null ? "" : String(s);
+    return s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function spcSetMsg(text, kind) {
+    var msg = $("#spc-f-msg");
+    if (!msg) return;
+    msg.textContent = text || "\u00a0";
+    msg.className = "tdk-form-msg" + (kind ? " " + kind : "");
+  }
+
+  function spcFormToggle(open) {
+    SPC.formOpen = !!open;
+    var form = $("#spc-add-form");
+    if (form) form.style.display = SPC.formOpen ? "" : "none";
+    if (SPC.formOpen) {
+      var n = $("#spc-f-name");
+      if (n) {
+        n.value = "";
+        n.focus();
+      }
+      var s = $("#spc-f-symbols");
+      if (s) s.value = "";
+      spcSetMsg("");
+    }
+  }
+
+  function loadSpcProfiles() {
+    fetch("/api/symbol-profiles")
+      .then(function (r) {
+        return r.json();
+      })
+      .then(function (j) {
+        SPC.profiles = (j && j.profiles) || [];
+        try {
+          renderSpcProfiles();
+        } catch (e) {
+          console.error("renderSpcProfiles failed", e);
+        }
+      })
+      .catch(function () {
+        var box = $("#spc-list");
+        if (box)
+          box.innerHTML =
+            '<div class="empty"><div class="ti">Failed to load profiles</div></div>';
+      });
+  }
+
+  function renderSpcProfiles() {
+    var list = $("#spc-list");
+    var count = $("#spc-count");
+    var active = $("#spc-active");
+    if (!list) return;
+    var profiles = SPC.profiles || [];
+    if (count)
+      count.textContent =
+        String(profiles.length) +
+        " profile" +
+        (profiles.length === 1 ? "" : "s");
+    var act = null;
+    for (var i = 0; i < profiles.length; i++) {
+      if (profiles[i].isActive) {
+        act = profiles[i];
+        break;
+      }
+    }
+    if (active) {
+      if (act) {
+        active.textContent = "active: " + act.name + " \u00b7 " + act.symbols;
+        active.style.color = "var(--ok)";
+      } else {
+        active.textContent = "no active profile";
+        active.style.color = "var(--muted)";
+      }
+    }
+    if (!profiles.length) {
+      list.innerHTML =
+        '<div class="empty"><div class="ti">No profiles yet</div>' +
+        '<div class="ts">Click <b>+ New Profile</b> to create one.</div></div>';
+      return;
+    }
+    var html = "";
+    for (var k = 0; k < profiles.length; k++) {
+      var p = profiles[k];
+      var isEdit = SPC.editId === p.id;
+      if (isEdit) {
+        html +=
+          '<div class="spc-edit-row" data-spc-edit="' +
+          p.id +
+          '">' +
+          '<div class="grid">' +
+          '<label><span class="ll">Profile name</span>' +
+          '<input data-spc-edit-name="' +
+          p.id +
+          '" type="text" value="' +
+          spcEsc(p.name) +
+          '" /></label>' +
+          '<label><span class="ll">Symbols (comma-separated)</span>' +
+          '<input data-spc-edit-symbols="' +
+          p.id +
+          '" type="text" value="' +
+          spcEsc(p.symbols) +
+          '" /></label>' +
+          '<div class="acts">' +
+          '<button class="tdk-btn save" type="button" data-spc-act="edit-save" data-spc-id="' +
+          p.id +
+          '">Save</button>' +
+          '<button class="tdk-btn" type="button" data-spc-act="edit-cancel" data-spc-id="' +
+          p.id +
+          '">Cancel</button>' +
+          "</div></div>" +
+          '<div class="msg" data-spc-edit-msg="' +
+          p.id +
+          '">&nbsp;</div>' +
+          "</div>";
+        continue;
+      }
+      var statusHtml = p.isActive
+        ? '<span class="spc-active-badge"><i></i>Active</span>'
+        : '<span class="spc-inactive-badge">Inactive</span>';
+      var activateBtn = p.isActive
+        ? ""
+        : '<button class="tdk-btn" type="button" data-spc-act="activate" data-spc-id="' +
+          p.id +
+          '">Activate</button>';
+      html +=
+        '<div class="spc-row" data-spc-row="' +
+        p.id +
+        '">' +
+        '<div class="spc-name" title="' +
+        spcEsc(p.name) +
+        '">' +
+        spcEsc(p.name) +
+        "</div>" +
+        '<div class="spc-syms" title="' +
+        spcEsc(p.symbols) +
+        '">' +
+        spcEsc(p.symbols) +
+        "</div>" +
+        '<div class="spc-status">' +
+        statusHtml +
+        "</div>" +
+        '<div class="spc-actions">' +
+        activateBtn +
+        '<button class="tdk-btn" type="button" data-spc-act="edit" data-spc-id="' +
+        p.id +
+        '">Edit</button>' +
+        '<button class="tdk-btn" type="button" data-spc-act="delete" data-spc-id="' +
+        p.id +
+        '">Delete</button>' +
+        "</div></div>";
+    }
+    list.innerHTML = html;
+  }
+
+  function spcCreate() {
+    var name = (($("#spc-f-name") || {}).value || "").trim();
+    var symbols = (($("#spc-f-symbols") || {}).value || "").trim();
+    if (!name) {
+      spcSetMsg("name is required", "err");
+      return;
+    }
+    if (!symbols) {
+      spcSetMsg("at least one symbol is required", "err");
+      return;
+    }
+    spcSetMsg("saving\u2026");
+    fetch("/api/symbol-profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name, symbols: symbols }),
+    })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, body: j };
+        });
+      })
+      .then(function (out) {
+        if (!out.ok) {
+          spcSetMsg(
+            "failed: " +
+              (out.body && out.body.error ? out.body.error : "http error"),
+            "err",
+          );
+          return;
+        }
+        toast("Profile created: " + name, "ok");
+        spcFormToggle(false);
+        loadSpcProfiles();
+      })
+      .catch(function () {
+        spcSetMsg("network error", "err");
+      });
+  }
+
+  function spcActivate(id) {
+    fetch("/api/symbol-profiles/" + id + "/activate", { method: "POST" })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, body: j };
+        });
+      })
+      .then(function (out) {
+        if (!out.ok) {
+          toast(
+            "Activate failed: " +
+              (out.body && out.body.error ? out.body.error : "http error"),
+            "err",
+          );
+          return;
+        }
+        var name =
+          out.body && out.body.profile ? out.body.profile.name : "profile";
+        var msg = "Activated: " + name;
+        if (out.body && out.body.restarted) msg += " \u00b7 worker restarted";
+        else if (out.body && out.body.restartError)
+          msg += " \u00b7 restart failed: " + out.body.restartError;
+        toast(msg, "ok");
+        loadSpcProfiles();
+        // Refresh main config so the SYMBOLS field shows the new value.
+        if (typeof loadConfig === "function") {
+          try {
+            loadConfig();
+          } catch (e) {
+            /* noop */
+          }
+        }
+      })
+      .catch(function () {
+        toast("Activate: network error", "err");
+      });
+  }
+
+  function spcDelete(id) {
+    var p = null;
+    for (var i = 0; i < SPC.profiles.length; i++)
+      if (SPC.profiles[i].id === id) {
+        p = SPC.profiles[i];
+        break;
+      }
+    var label = p ? p.name : "this profile";
+    if (!window.confirm('Delete profile "' + label + '"?')) return;
+    fetch("/api/symbol-profiles/" + id, { method: "DELETE" })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, body: j };
+        });
+      })
+      .then(function (out) {
+        if (!out.ok) {
+          toast(
+            "Delete failed: " +
+              (out.body && out.body.error ? out.body.error : "http error"),
+            "err",
+          );
+          return;
+        }
+        toast("Deleted: " + label, "ok");
+        loadSpcProfiles();
+      })
+      .catch(function () {
+        toast("Delete: network error", "err");
+      });
+  }
+
+  function spcEditSave(id) {
+    var nameI = document.querySelector('[data-spc-edit-name="' + id + '"]');
+    var symsI = document.querySelector('[data-spc-edit-symbols="' + id + '"]');
+    var msg = document.querySelector('[data-spc-edit-msg="' + id + '"]');
+    var name = nameI ? (nameI.value || "").trim() : "";
+    var symbols = symsI ? (symsI.value || "").trim() : "";
+    if (!name) {
+      if (msg) {
+        msg.textContent = "name is required";
+        msg.className = "msg err";
+      }
+      return;
+    }
+    if (!symbols) {
+      if (msg) {
+        msg.textContent = "at least one symbol is required";
+        msg.className = "msg err";
+      }
+      return;
+    }
+    if (msg) {
+      msg.textContent = "saving\u2026";
+      msg.className = "msg";
+    }
+    fetch("/api/symbol-profiles/" + id, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name, symbols: symbols }),
+    })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          return { ok: r.ok, body: j };
+        });
+      })
+      .then(function (out) {
+        if (!out.ok) {
+          if (msg) {
+            msg.textContent =
+              "failed: " +
+              (out.body && out.body.error ? out.body.error : "http error");
+            msg.className = "msg err";
+          }
+          return;
+        }
+        toast("Profile updated: " + name, "ok");
+        SPC.editId = null;
+        loadSpcProfiles();
+        if (out.body && out.body.symbolsApplied) {
+          if (typeof loadConfig === "function") {
+            try {
+              loadConfig();
+            } catch (e) {
+              /* noop */
+            }
+          }
+        }
+      })
+      .catch(function () {
+        if (msg) {
+          msg.textContent = "network error";
+          msg.className = "msg err";
+        }
+      });
+  }
+
+  function bindSpcForm() {
+    var addBtn = $("#spc-add-btn");
+    if (addBtn)
+      addBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        spcFormToggle(!SPC.formOpen);
+      });
+    var cancel = $("#spc-f-cancel");
+    if (cancel)
+      cancel.addEventListener("click", function () {
+        spcFormToggle(false);
+      });
+    var save = $("#spc-f-save");
+    if (save) save.addEventListener("click", spcCreate);
+
+    // Event delegation for row actions.
+    var list = $("#spc-list");
+    if (list)
+      list.addEventListener("click", function (e) {
+        var btn = e.target.closest && e.target.closest("[data-spc-act]");
+        if (!btn) return;
+        var act = btn.getAttribute("data-spc-act");
+        var idStr = btn.getAttribute("data-spc-id");
+        var id = idStr ? parseInt(idStr, 10) : 0;
+        if (!id) return;
+        if (act === "activate") spcActivate(id);
+        else if (act === "delete") spcDelete(id);
+        else if (act === "edit") {
+          SPC.editId = id;
+          renderSpcProfiles();
+        } else if (act === "edit-cancel") {
+          SPC.editId = null;
+          renderSpcProfiles();
+        } else if (act === "edit-save") spcEditSave(id);
+      });
+
+    // Header click toggles the section like other cfggroups.
+    var hd = document.querySelector("#spc-group [data-spc-collapse]");
+    if (hd)
+      hd.addEventListener("click", function (e) {
+        if (e.target.closest && e.target.closest("#spc-add-btn")) return;
+        if (e.target.closest && e.target.closest("#spc-add-form")) return;
+        var grp = $("#spc-group");
+        if (grp) grp.classList.toggle("collapsed");
+      });
+  }
+
   // ── Phase 2.5 dashboard pages — Atlas panels ─────────────────────────
   function escHtml(s) {
     s = s == null ? "" : String(s);
@@ -2058,6 +2599,38 @@
       var html = setups
         .map(function (s) {
           var statusCls = s.status === "triggered_open" ? "ok" : "warn";
+          // Detect SL crossed entry. For SHORT, SL below entry = locked
+          // profit. For LONG, SL above entry = locked profit. Once
+          // triggered_open this is intentional trailing; while still armed
+          // it would be malformed (the LLM shouldn't propose it, and the
+          // mutation gate should reject it).
+          var dir = (s.direction || "").toLowerCase();
+          var slLocked = false,
+            slInvalid = false;
+          if (
+            s.entry != null &&
+            s.stop != null &&
+            (dir === "long" || dir === "short")
+          ) {
+            var crossed = dir === "short" ? s.stop < s.entry : s.stop > s.entry;
+            if (crossed) {
+              if (s.status === "triggered_open") slLocked = true;
+              else slInvalid = true;
+            }
+          }
+          var slTag = "";
+          if (slLocked)
+            slTag =
+              ' <span class="at-tag info" title="Stop trailed past entry — locked profit / risk-free">SL trailed</span>';
+          else if (slInvalid)
+            slTag =
+              ' <span class="at-tag crit" title="Stop is on the wrong side of entry for this direction">SL invalid</span>';
+          // RR display: show "—" when null, "BE" when 0 (locked-profit
+          // sentinel from agentSetupMutations), else the number.
+          var rrTxt;
+          if (s.rr == null) rrTxt = "—";
+          else if (s.rr === 0) rrTxt = "BE";
+          else rrTxt = fmtNum(s.rr, 2);
           return (
             '<div class="atrow wl-click" data-setup-id="' +
             s.id +
@@ -2075,6 +2648,7 @@
             fmtNum(s.stop, 4) +
             " · tgt " +
             fmtNum(s.target, 4) +
+            slTag +
             "</span>" +
             '<span class="at-tag ' +
             statusCls +
@@ -2082,7 +2656,7 @@
             escHtml(s.status) +
             "</span>" +
             "<span>R " +
-            fmtNum(s.rr, 2) +
+            rrTxt +
             "</span>" +
             "<span>" +
             escHtml(s.last_event_kind || "—") +
@@ -2159,13 +2733,10 @@
       if (bx) bx.innerHTML = "";
       return;
     }
+    var ocDisp = outcomeDisplay(s.outcome, s.realizedR);
     var statusCls =
       s.status === "closed"
-        ? s.outcome === "tp_hit"
-          ? "ok"
-          : s.outcome === "sl_hit"
-            ? "off"
-            : "muted"
+        ? ocDisp.cls
         : s.status === "triggered_open"
           ? "warn"
           : s.status === "cancelled" || s.status === "expired"
@@ -2190,7 +2761,7 @@
       statusCls +
       '">' +
       escHtml(s.status) +
-      (s.outcome ? " · " + escHtml(s.outcome) : "") +
+      (ocDisp.label ? " · " + escHtml(ocDisp.label) : "") +
       "</span>" +
       '<span class="meta">' +
       s.eventCount +
@@ -2363,7 +2934,7 @@
         pats +
         "</ul>" +
         (s.pattern_lookup_unavailable
-          ? '<div style="color:#fa8">pattern lookup unavailable (Graphiti down) — using SQL-only path</div>'
+          ? '<div style="color:#fa8">pattern lookup unavailable (sidecar slow / unreachable / disabled) — SQL-only path</div>'
           : "") +
         "</div></div>";
     });
@@ -2393,12 +2964,9 @@
       }
       var html = setups
         .map(function (s) {
+          var ocd = outcomeDisplay(s.outcome, s.realized_r);
           var oc =
-            s.outcome === "tp_hit"
-              ? "ok"
-              : s.outcome === "sl_hit"
-                ? "crit"
-                : "warn";
+            ocd.cls === "off" ? "crit" : ocd.cls === "ok" ? "ok" : "warn";
           var flags = [];
           if (s.has_mistakes) flags.push("mistakes");
           if (s.has_context_gaps) flags.push("ctx_gaps");
@@ -2417,7 +2985,7 @@
             '<span class="at-tag ' +
             oc +
             '">' +
-            escHtml(s.outcome) +
+            escHtml(ocd.label) +
             "</span>" +
             "<span>R " +
             fmtNum(s.realized_r, 2) +
@@ -2563,6 +3131,25 @@
   // ── Setup History page ──────────────────────────────────────────────
   var HISTORY_PAGE = 100;
   var historyOffset = 0;
+  // Derive a display-friendly outcome label + CSS class from the raw
+  // outcome + realizedR. A "sl_hit" with realizedR > 0 means the stop
+  // was trailed past entry and the trade exited in profit on the trail
+  // — we tag it "sl_hit · trail+" with the win class. realizedR ~= 0
+  // means the stop was moved to break-even and the trade closed flat
+  // — tagged "sl_hit · BE" with a muted class.
+  function outcomeDisplay(outcome, realizedR) {
+    if (!outcome) return { label: "", cls: "muted" };
+    var r =
+      typeof realizedR === "number" && isFinite(realizedR) ? realizedR : null;
+    if ((outcome === "sl_hit" || outcome === "manual_close") && r != null) {
+      if (r > 1e-6) return { label: outcome + " · trail+", cls: "ok" };
+      if (r < -1e-6) return { label: outcome, cls: "off" };
+      return { label: outcome + " · BE", cls: "muted" };
+    }
+    if (outcome === "tp_hit") return { label: outcome, cls: "ok" };
+    if (outcome === "sl_hit") return { label: outcome, cls: "off" };
+    return { label: outcome, cls: "muted" };
+  }
   function pct(n) {
     if (n == null || !isFinite(n)) return "—";
     return (n * 100).toFixed(1) + "%";
@@ -2615,13 +3202,10 @@
     }
     var html = rows
       .map(function (r) {
+        var oc = outcomeDisplay(r.outcome, r.realizedR);
         var statusCls =
           r.status === "closed"
-            ? r.outcome === "tp_hit"
-              ? "ok"
-              : r.outcome === "sl_hit"
-                ? "off"
-                : "muted"
+            ? oc.cls
             : r.status === "triggered_open"
               ? "warn"
               : r.status === "cancelled" || r.status === "expired"
@@ -2644,7 +3228,7 @@
           statusCls +
           '">' +
           escHtml(r.status) +
-          (r.outcome ? " · " + escHtml(r.outcome) : "") +
+          (oc.label ? " · " + escHtml(oc.label) : "") +
           "</span>" +
           "<span>entry " +
           fmtNum(r.entry, 4) +
@@ -2797,10 +3381,14 @@
     setView(currentView());
     refreshProcesses();
     bindTdKeyForm();
+    bindSpcForm();
     bindAtlasPanels();
     setInterval(function () {
       if (currentView() === "overview") refreshOverview();
-      if (currentView() === "config") loadTdKeys();
+      if (currentView() === "config") {
+        loadTdKeys();
+        loadSpcProfiles();
+      }
       if (currentView() === "watchlist") loadWatchlist();
     }, 4000);
     setInterval(refreshProcesses, 2000);

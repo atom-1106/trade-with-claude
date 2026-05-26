@@ -41,7 +41,7 @@ export {
   bulkRiskCalculation,
   bulkExecutionSafety,
   bulkScoringVerdict,
-  bulkTradeExecution,
+  // bulkTradeExecution removed in Stage 0.4a — see bulkTools.ts.
   bulkRunSteps,
 } from "./bulkTools.js";
 

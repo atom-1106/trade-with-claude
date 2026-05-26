@@ -9,7 +9,6 @@
 
 import type { AgentEnvelope } from "./contracts/agentEnvelope.js";
 import type { InitialBundle } from "./context/initialBundle.js";
-import { PROMPT_VERSION } from "./prompts/atlas.system.v2.js";
 
 export interface RunnerTotals {
   usdCost: number;
@@ -17,6 +16,15 @@ export interface RunnerTotals {
   tools: number;
   promptTokens: number;
   completionTokens: number;
+  /** Cache-read input tokens reported by the provider (already counted
+   *  inside `promptTokens` — broken out here so `analyses.payload.agentMeta`
+   *  can show the cache-hit ratio without re-parsing CLI output. Gemini-on-
+   *  Vertex returned 0 across 118 samples on 2026-05-17, which is what
+   *  motivated Stage 0.2's caching investigation. */
+  cacheReadTokens: number;
+  /** Cache-creation input tokens reported by the provider (NOT in
+   *  `promptTokens`; provider bills separately at a discounted rate). */
+  cacheCreationTokens: number;
   durationMs: number;
 }
 
@@ -26,13 +34,15 @@ export type RunnerOutcome =
   | ({ kind: "exhausted"; reason: "turn_cap" | "usd_cap" | "timeout" } & RunnerTotals)
   | ({ kind: "error"; message: string } & RunnerTotals);
 
-/** Build the opening user message embedded in the agent prompt. */
-export function buildOpeningUserMessage(bundle: InitialBundle): string {
+/** Build the opening user message embedded in the agent prompt.
+ *  `promptVersion` is injected by the caller so we don't bake an
+ *  assumption about which atlas.system.vX module is in use. */
+export function buildOpeningUserMessage(bundle: InitialBundle, promptVersion: string): string {
   return [
     `Symbol: ${bundle.symbol}`,
     `UTC date: ${bundle.utcDate}`,
     `Built at: ${bundle.builtAt}`,
-    `Prompt version: ${PROMPT_VERSION}`,
+    `Prompt version: ${promptVersion}`,
     "",
     "Pre-computed bundle (head start — explore beyond it via tools when useful):",
     "```json",

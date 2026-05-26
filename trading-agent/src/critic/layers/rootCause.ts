@@ -18,7 +18,7 @@
  * This module does NOT decide which findings are "high-severity" — that's
  * the runner's job. It just enriches whatever finding it's handed.
  */
-import { getSetupLineage, type SetupLineageRow } from "../../db/queries.js";
+import { getSetupLineage, getSetupPostmortem, type SetupLineageRow, type SetupPostmortemRow } from "../../db/queries.js";
 import { searchGraphiti, type GraphitiSearchResult } from "../clients/graphitiClient.js";
 import { log } from "../../utils/log.js";
 
@@ -32,6 +32,9 @@ export interface RootCauseInput {
 
 export interface RootCausePostgres {
   setupId: number;
+  /** Instrument symbol (e.g. "BTC/USD"). Pulled from the lineage payload
+   *  so the Graphiti search can scope to the per-symbol KG group. */
+  symbol: string | null;
   /** post_mortem lineage row's payload (closed-vocab classes + narrative). */
   postmortem: Record<string, unknown> | null;
   /** Outcome row from the closed event ('tp_hit' | 'sl_hit' | 'closed_other' | 'tp_then_sl'). */
@@ -69,6 +72,7 @@ export interface RootCauseSynthesis {
 
 export interface RootCauseDeps {
   loadLineage: typeof getSetupLineage;
+  loadPostmortem: typeof getSetupPostmortem;
   searchPattern: typeof searchGraphiti;
 }
 
@@ -77,7 +81,11 @@ export function _setRootCauseDeps(d: RootCauseDeps | null): void {
   depsOverride = d;
 }
 function getDeps(): RootCauseDeps {
-  return depsOverride ?? { loadLineage: getSetupLineage, searchPattern: searchGraphiti };
+  return depsOverride ?? {
+    loadLineage: getSetupLineage,
+    loadPostmortem: getSetupPostmortem,
+    searchPattern: searchGraphiti,
+  };
 }
 
 function findClosedRow(rows: SetupLineageRow[]): SetupLineageRow | null {
@@ -155,24 +163,62 @@ function pickRecommendation(rc: Omit<RootCausePostgres, "causeText">): RootCause
 }
 
 /** Build the per-setup Postgres half of the synthesis. */
-function buildPostgresRootCause(setupId: number, rows: SetupLineageRow[]): RootCausePostgres {
+function buildPostgresRootCause(
+  setupId: number,
+  rows: SetupLineageRow[],
+  pmRow: SetupPostmortemRow | null,
+): RootCausePostgres {
   const closed = findClosedRow(rows);
   const pm = findPostmortemRow(rows);
   const pmPayload = pm ? pm.payload_json : null;
   const closedPayload = closed ? closed.payload_json : null;
+  // Symbol is denormalised onto every lineage payload by appendSetupLineage;
+  // walk newest→oldest and take the first one we find.
+  let symbol: string | null = null;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const s = rows[i].payload_json?.symbol;
+    if (typeof s === "string" && s.length > 0) {
+      symbol = s;
+      break;
+    }
+  }
+  // Outcome / realizedR: prefer the closed event, fall back to postmortem
+  // payload (lineage), fall back to the postmortem table row.
   const outcome = (closedPayload?.outcome as string | undefined) ??
-    (pmPayload?.outcome as string | undefined) ?? null;
+    (pmPayload?.outcome as string | undefined) ??
+    (pmRow?.outcome ?? null);
   const realizedR = typeof closedPayload?.realized_r === "number"
     ? (closedPayload.realized_r as number)
-    : (typeof pmPayload?.realized_r === "number" ? (pmPayload.realized_r as number) : null);
-  const mistakes = extractClasses(pmPayload, "mistakes");
-  const contextGaps = extractClasses(pmPayload, "context_gaps");
-  const promptIssues = extractClasses(pmPayload, "prompt_issues");
-  const toolGaps = extractClasses(pmPayload, "tool_gaps");
-  const schemaGaps = extractClasses(pmPayload, "schema_gaps");
+    : (typeof pmPayload?.realized_r === "number"
+        ? (pmPayload.realized_r as number)
+        : (pmRow?.realized_r ?? null));
+  // 2026-05-15: structured class arrays live in `setup_postmortems.*_json`,
+  // NOT in the lineage payload (lineage only stores *_count for size). Read
+  // the postmortem row directly so the dashboard's Root Cause panel actually
+  // surfaces "ignored_htf_bias" etc. Lineage payload is kept as a *fallback*
+  // for legacy rows that were written before the postmortem table existed.
+  const pmAsPayload: Record<string, unknown> | null = pmRow
+    ? {
+        mistakes: pmRow.mistakes,
+        context_gaps: pmRow.context_gaps,
+        prompt_issues: pmRow.prompt_issues,
+        tool_gaps: pmRow.tool_gaps,
+        schema_gaps: pmRow.schema_gaps,
+      }
+    : null;
+  const fromPm = (key: string): string[] => {
+    const a = extractClasses(pmAsPayload, key);
+    return a.length ? a : extractClasses(pmPayload, key);
+  };
+  const mistakes = fromPm("mistakes");
+  const contextGaps = fromPm("context_gaps");
+  const promptIssues = fromPm("prompt_issues");
+  const toolGaps = fromPm("tool_gaps");
+  const schemaGaps = fromPm("schema_gaps");
   return {
     setupId,
-    postmortem: pmPayload,
+    symbol,
+    postmortem: pmPayload ?? pmAsPayload,
     outcome,
     realizedR,
     causeText: buildCauseText(outcome, realizedR, mistakes, contextGaps, toolGaps, schemaGaps),
@@ -190,6 +236,12 @@ function buildPatternQuery(rc: RootCausePostgres): { query: string; filters: Rec
   // Free-text query gives semantic recall; structured filters give precision.
   const queryParts: string[] = [];
   const filters: Record<string, unknown> = {};
+  if (rc.symbol) {
+    // Scopes the search to the per-symbol KG group on the projector side
+    // (with shared bucket fallback) — the projector pops `symbol` from
+    // filters before applying the metadata post-filter.
+    filters.symbol = rc.symbol;
+  }
   if (rc.mistakes.length) {
     queryParts.push(...rc.mistakes);
     filters.mistake_class = rc.mistakes[0];
@@ -211,11 +263,17 @@ function buildPatternQuery(rc: RootCausePostgres): { query: string; filters: Rec
  * `pattern_lookup_unavailable=true` when Graphiti is down. */
 export async function buildRootCauseSynthesis(input: RootCauseInput): Promise<RootCauseSynthesis> {
   const deps = getDeps();
-  const lineageRows = await deps.loadLineage(input.setupId).catch((err: Error) => {
-    log.warn("rootCause: lineage load failed", { setupId: input.setupId, err: err.message });
-    return [] as SetupLineageRow[];
-  });
-  const rootCause = buildPostgresRootCause(input.setupId, lineageRows);
+  const [lineageRows, pmRow] = await Promise.all([
+    deps.loadLineage(input.setupId).catch((err: Error) => {
+      log.warn("rootCause: lineage load failed", { setupId: input.setupId, err: err.message });
+      return [] as SetupLineageRow[];
+    }),
+    deps.loadPostmortem(input.setupId).catch((err: Error) => {
+      log.warn("rootCause: postmortem load failed", { setupId: input.setupId, err: err.message });
+      return null;
+    }),
+  ]);
+  const rootCause = buildPostgresRootCause(input.setupId, lineageRows, pmRow);
   const recommendation = pickRecommendation(rootCause);
   const patternQuery = buildPatternQuery(rootCause);
   const patternRes = await deps.searchPattern({

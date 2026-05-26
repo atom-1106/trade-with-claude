@@ -20,6 +20,7 @@
     "critic:migrate": "tsx -e \"import('./src/critic/store/db.ts').then(m => m.runCriticMigrations()).then(() => process.exit(0))\"",
     "db:migrate": "tsx src/db/cli/migrate.ts",
     "db:backfill": "tsx src/db/cli/backfill.ts",
+    "db:validate-setups": "tsx src/db/cli/validateSetups.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"

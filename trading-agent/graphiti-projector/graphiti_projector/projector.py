@@ -72,7 +72,7 @@ async def project_one(
         cost = await add_episode(episode)
         cost_bucket.record(cost)
     except Exception as exc:
-        log.warning("add_episode failed; will retry on next replay", extra={"err": str(exc)})
+        log.warning("add_episode failed; will retry on next replay", extra={"err": str(exc)}, exc_info=True)
         return False, f"nack: add_episode error: {exc}"
     if episode.has_narrative and cost_bucket.has_budget():
         narr = build_narrative_episode(episode)
@@ -106,6 +106,12 @@ async def consume_loop(
     await ensure_consumer_group(
         redis, settings.GRAPHITI_STREAM_KEY, settings.GRAPHITI_CONSUMER_GROUP,
     )
+    # PEL-replay: on startup, drain any messages this consumer name had
+    # previously delivered but never XACK'd (e.g. left over from a crash
+    # mid-projection). Reading with id="0" returns this consumer's pending
+    # entry list. Once empty we flip to ">" for live tailing.
+    cursor_id: str = "0"
+    pel_drained: bool = False
     processed = 0
     iters = 0
     backoff = 1.0
@@ -114,12 +120,14 @@ async def consume_loop(
             return processed
         iters += 1
         try:
+            # Don't block while draining the PEL — empty response means done.
+            block_ms = settings.GRAPHITI_BLOCK_MS if cursor_id == ">" else 0
             res = await redis.xreadgroup(
                 groupname=settings.GRAPHITI_CONSUMER_GROUP,
                 consumername=settings.GRAPHITI_CONSUMER_NAME,
-                streams={settings.GRAPHITI_STREAM_KEY: ">"},
+                streams={settings.GRAPHITI_STREAM_KEY: cursor_id},
                 count=settings.GRAPHITI_BATCH_SIZE,
-                block=settings.GRAPHITI_BLOCK_MS,
+                block=block_ms,
             )
         except Exception as exc:
             log.warning("xreadgroup failed; backoff", extra={"err": str(exc), "backoff": backoff})
@@ -127,7 +135,17 @@ async def consume_loop(
             backoff = min(backoff * 2, 30.0)
             continue
         backoff = 1.0
-        if not res:
+        # Empty / no-message response: if we were draining the PEL, switch
+        # to live mode. Otherwise just continue blocking on new entries.
+        empty = not res or all(len(m) == 0 for _, m in res)
+        if empty:
+            if not pel_drained and cursor_id == "0":
+                pel_drained = True
+                cursor_id = ">"
+                log.info("PEL drained; switching to live tail", extra={
+                    "consumer": settings.GRAPHITI_CONSUMER_NAME,
+                    "replayed": processed,
+                })
             continue
         # res shape: [(stream_name, [(message_id, {field: value}), ...])]
         for _stream, messages in res:
@@ -153,3 +171,8 @@ async def consume_loop(
                     await redis.xack(settings.GRAPHITI_STREAM_KEY, settings.GRAPHITI_CONSUMER_GROUP, msg_id)
                 processed += 1
                 log.debug("projected", extra={"id": msg_id, "reason": reason})
+                # Inter-episode throttle: keeps Vertex per-minute quota happy
+                # during PEL replay bursts. Skip the sleep on cheap "ack:"-only
+                # outcomes (no LLM call was made).
+                if settings.GRAPHITI_EPISODE_SLEEP_MS > 0 and not reason.startswith("ack:"):
+                    await asyncio.sleep(settings.GRAPHITI_EPISODE_SLEEP_MS / 1000.0)

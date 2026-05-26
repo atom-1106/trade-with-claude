@@ -28,16 +28,38 @@ import { log } from "../utils/log.js";
 import type { OHLC, Timeframe } from "../types.js";
 
 const SWEEP_LIMIT = 1000;
+// Emit a heartbeat log every N completed tick cycles, even when no
+// triggers/closes occurred. Prevents the loop going silently dead
+// (the 2026-05-21 #419/#420 incident — the sweeper appeared frozen
+// because logs were entirely conditional on activity).
+const HEARTBEAT_EVERY_N_TICKS = 60; // ~7 min at 7s interval
 
 let timer: NodeJS.Timeout | null = null;
 let running = false;
+let tickCount = 0;
+let lastTickEndedAt: number = 0;
 
 /** Per-symbol cursor — earliest ts we still need to scan. NULL on cold
  *  start so we read the per-setup checkpoint from `payload`. */
 const symbolCursors = new Map<string, Date | null>();
 
 async function sweepOne(symbol: string, tf: Timeframe): Promise<void> {
+  const sweepStartMs = Date.now();
   const cursor = symbolCursors.get(symbol) ?? null;
+  // P0.1 (audit-fix-plan-may26): alert when the symbol cursor lags more
+  // than 5x the sweep interval. The #486 bug had a 71-minute gap between
+  // the real SL touch and the outcome_job close — we want a screaming
+  // log line the moment we see a stale cursor, not a postmortem.
+  if (cursor != null) {
+    const cursorMs = cursor.getTime();
+    const lagMs = sweepStartMs - cursorMs;
+    const interval = Math.max(1, Number(process.env.LIFECYCLE_SWEEP_INTERVAL_MS ?? 7000));
+    if (lagMs > interval * 5) {
+      log.warn("lifecycleSweeper: cursor lag exceeds 5x interval", {
+        symbol, lagMs, cursorIso: cursor.toISOString(), intervalMs: interval,
+      });
+    }
+  }
   let candles: OHLC[] = [];
   try {
     candles = await getCandlesSince(symbol, tf, cursor, SWEEP_LIMIT);
@@ -69,11 +91,17 @@ async function sweepOne(symbol: string, tf: Timeframe): Promise<void> {
   try {
     const out = await detectOutcomes({ symbol, candles, runId });
     if (out.closed.length > 0 || out.failed.length > 0) {
+      // P0.1: surface detection latency per closed setup. `firstTouchTs`
+      // (the exit candle's open) vs `detectedAt` (wall clock) shows how
+      // long the outcome lag was. >2 sweep intervals is suspicious.
+      const detectedAtIso = new Date().toISOString();
       log.info("lifecycleSweeper outcome", {
         symbol,
         scanned: out.scanned,
         closed: out.closed.length,
         failed: out.failed.length,
+        detectedAt: detectedAtIso,
+        sweepLatencyMs: Date.now() - sweepStartMs,
       });
     }
   } catch (err) {
@@ -89,8 +117,20 @@ async function sweepOne(symbol: string, tf: Timeframe): Promise<void> {
 }
 
 async function tickAllSymbols(): Promise<void> {
-  if (running) return; // re-entrancy guard
+  if (running) {
+    // Re-entrancy guard — but warn if we've been "running" for too long,
+    // which would indicate a hung sweep.
+    const stuckMs = lastTickEndedAt ? Date.now() - lastTickEndedAt : 0;
+    if (stuckMs > 60_000) {
+      log.warn("lifecycleSweeper: previous tick still running, possibly hung", {
+        stuckMs,
+        tickCount,
+      });
+    }
+    return;
+  }
   running = true;
+  const startedAt = Date.now();
   try {
     const cfg = loadConfig();
     const profile = getProfile(cfg.PROFILE);
@@ -104,7 +144,20 @@ async function tickAllSymbols(): Promise<void> {
         });
       }
     }
+    tickCount += 1;
+    if (tickCount % HEARTBEAT_EVERY_N_TICKS === 1) {
+      log.info("lifecycleSweeper heartbeat", {
+        tickCount,
+        durationMs: Date.now() - startedAt,
+        symbols: cfg.symbolList.length,
+        cursors: Array.from(symbolCursors.entries()).map(([s, d]) => ({
+          symbol: s,
+          cursor: d ? d.toISOString() : null,
+        })),
+      });
+    }
   } finally {
+    lastTickEndedAt = Date.now();
     running = false;
   }
 }

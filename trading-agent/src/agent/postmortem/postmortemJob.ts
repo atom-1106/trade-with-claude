@@ -36,8 +36,10 @@ import {
   type SetupLineageRow,
 } from "../../db/queries.js";
 import { appendSetupLineage } from "../../db/setupLineage.js";
+import { getCandlesBetween } from "../../db/timescale.js";
 import { log } from "../../utils/log.js";
 import { parsePostMortemEnvelope, type PostMortemEnvelope } from "./postmortemSchema.js";
+import { computeMfeMae } from "./computeMfeMae.js";
 import { createVertexGeminiProvider } from "../../critic/enricher/llmGemini.js";
 import type { LlmProvider } from "../../critic/enricher/llm.js";
 
@@ -59,6 +61,14 @@ export interface PostmortemDeps {
   recordSpend: (today: string, addUsd: number) => void;
   /** Now() injection for tests. */
   now: () => Date;
+  /** Deterministic MFE/MAE candle fetch (Phase 5 C3, 2026-05-17). When
+   *  candles cover the setup window, the computed values override the
+   *  LLM estimate. Injected for tests; production uses getCandlesBetween. */
+  fetchCandlesBetween?: (
+    symbol: string,
+    startInclusive: Date,
+    endInclusive: Date,
+  ) => Promise<Array<{ high: number; low: number }>>;
 }
 
 let depsOverride: PostmortemDeps | null = null;
@@ -122,6 +132,10 @@ function getDeps(): PostmortemDeps {
     budget: realBudget,
     recordSpend: realRecordSpend,
     now: () => new Date(),
+    fetchCandlesBetween: async (symbol, start, end) => {
+      const rows = await getCandlesBetween(symbol, "1min", start, end, 5000);
+      return rows.map((r) => ({ high: r.high, low: r.low }));
+    },
   } as PostmortemDeps;
 }
 
@@ -273,13 +287,61 @@ export async function runPostmortemBatch(
 
       const env: PostMortemEnvelope = r.envelope;
       const now = deps.now();
+
+      // Phase 5 C3 (2026-05-17): deterministic MFE/MAE from m1 candles
+      // between entry (setup.ts) and exit (setup.exit_ts). Overrides the
+      // LLM estimate when candles are available; falls back to env.mfe/mae
+      // when compute returns null (no candles / missing fields).
+      let resolvedMfe = env.mfe;
+      let resolvedMae = env.mae;
+      let mfeMaeSource: "computed" | "llm" | "none" = env.mfe != null || env.mae != null ? "llm" : "none";
+      let mfeMaeSkippedReason: string | null = null;
+      try {
+        if (deps.fetchCandlesBetween && setup.exit_ts) {
+          const startMs = Date.parse(setup.ts);
+          const endMs = Date.parse(setup.exit_ts);
+          if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+            const candles = await deps.fetchCandlesBetween(
+              setup.symbol,
+              new Date(startMs),
+              new Date(endMs),
+            );
+            const direction = setup.direction === "long" || setup.direction === "short"
+              ? setup.direction
+              : null;
+            const computed = computeMfeMae({
+              direction,
+              entry: setup.entry,
+              stop: setup.stop,
+              candles,
+            });
+            if (computed.skippedReason == null) {
+              resolvedMfe = computed.mfe;
+              resolvedMae = computed.mae;
+              mfeMaeSource = "computed";
+              mfeMaeSkippedReason = null;
+            } else {
+              mfeMaeSkippedReason = computed.skippedReason;
+            }
+          } else {
+            mfeMaeSkippedReason = "invalid_window";
+          }
+        }
+      } catch (err) {
+        log.warn("postmortem: MFE/MAE compute failed", {
+          setupId: setup.id,
+          error: (err as Error).message,
+        });
+        mfeMaeSkippedReason = "compute_error";
+      }
+
       const inserted = await deps.insertPostmortem({
         setup_id: setup.id,
         outcome: env.outcome,
         realized_r: env.realizedR,
         hold_minutes: env.holdMinutes,
-        mfe: env.mfe,
-        mae: env.mae,
+        mfe: resolvedMfe,
+        mae: resolvedMae,
         mistakes: env.mistakes,
         context_gaps: env.contextGaps,
         prompt_issues: env.promptIssues,
@@ -300,6 +362,14 @@ export async function runPostmortemBatch(
         continue;
       }
 
+      log.info("postmortem: inserted", {
+        setupId: setup.id,
+        mfeMaeSource,
+        mfeMaeSkippedReason,
+        mfe: resolvedMfe,
+        mae: resolvedMae,
+      });
+
       void appendSetupLineage({
         setupId: setup.id,
         eventKind: "post_mortem",
@@ -317,6 +387,30 @@ export async function runPostmortemBatch(
           schema_gaps_count: env.schemaGaps.length,
           generated_by_model: cfg.LLM_POSTMORTEM_MODEL,
           prompt_version: POSTMORTEM_PROMPT_VERSION,
+          // P2-2 (2026-05-14): pipe the counterfactual narrative through
+          // lineage so the graphiti projector spins it off as a text
+          // episode. Result: future Atlas runs can semantically retrieve
+          // "last time you faded {symbol} at {pattern} with a {N}-pip stop
+          // in {session}, you got stopped" instead of the dead text in
+          // setup_postmortems.counterfactual that nobody reads.
+          // Composed prefix gives the LLM extractor a fighting chance at
+          // pulling out symbol/pattern/session entities even from a
+          // terse counterfactual string.
+          narrative: env.counterfactual
+            ? [
+                `Symbol: ${setup.symbol}.`,
+                `Outcome: ${env.outcome} (realisedR=${env.realizedR ?? "n/a"}).`,
+                env.mistakes.length > 0
+                  ? `Primary mistakes: ${env.mistakes.map((m) => m.class).join(", ")}.`
+                  : "",
+                env.contextGaps.length > 0
+                  ? `Context gaps: ${env.contextGaps.map((g) => g.class).join(", ")}.`
+                  : "",
+                `Counterfactual: ${env.counterfactual}`,
+              ]
+                .filter((s) => s.length > 0)
+                .join(" ")
+            : undefined,
         },
       });
 

@@ -125,7 +125,8 @@ services:
   # protocol as plain Redis; runs on a separate port to keep the data
   # cache (port 6379) and the graph store (port 6380) isolated.
   falkordb:
-    image: falkordb/falkordb:latest
+    image: falkordb/falkordb:v4.16.2
+    platform: linux/amd64
     container_name: trading-falkordb
     restart: unless-stopped
     ports:
@@ -149,20 +150,36 @@ services:
     container_name: trading-graphiti-projector
     restart: unless-stopped
     depends_on:
-      redis:
-        condition: service_healthy
       falkordb:
         condition: service_healthy
+    # Allows the projector container to reach native Redis / Postgres on
+    # the host when the trading-agent worker is run natively (not in compose).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
-      REDIS_URL: redis://redis:6379
+      # Default to host-side native Redis (worker writes the lineage stream there).
+      # Override REDIS_URL to redis://redis:6379 if running the full compose stack.
+      REDIS_URL: ${PROJECTOR_REDIS_URL:-redis://host.docker.internal:6379}
       FALKORDB_URL: redis://falkordb:6379
       FALKORDB_GRAPH: ${FALKORDB_GRAPH:-atlas_lineage}
       GRAPHITI_STREAM_KEY: ${GRAPHITI_STREAM_KEY:-stream:setup_lineage}
       GRAPHITI_PROJECT_REVALIDATIONS: ${GRAPHITI_PROJECT_REVALIDATIONS:-false}
       LLM_GRAPHITI_DAILY_USD_CAP: ${LLM_GRAPHITI_DAILY_USD_CAP:-5}
+      GRAPHITI_LLM_PROVIDER: ${GRAPHITI_LLM_PROVIDER:-gemini_api}
       GRAPHITI_LLM_MODEL: ${GRAPHITI_LLM_MODEL:-gemini-2.5-flash}
+      GRAPHITI_EMBEDDING_MODEL: ${GRAPHITI_EMBEDDING_MODEL:-text-embedding-004}
+      GRAPHITI_RERANKER_MODEL: ${GRAPHITI_RERANKER_MODEL:-gemini-2.5-flash-lite}
+      # gemini_api mode
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      # vertex mode (set GRAPHITI_LLM_PROVIDER=vertex to activate)
+      GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT:-}
+      GOOGLE_CLOUD_LOCATION: ${GOOGLE_CLOUD_LOCATION:-us-central1}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-/gcp/application_default_credentials.json}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      # Bind-mount host gcloud ADC for Vertex AI. Harmless if missing or unused.
+      # Linux/macOS: ~/.config/gcloud   Windows: %APPDATA%/gcloud
+      - ${GCLOUD_ADC_DIR:-~/.config/gcloud}:/gcp:ro
     ports:
       - "8765:8765"
     healthcheck:

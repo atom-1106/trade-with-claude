@@ -36,6 +36,17 @@ export interface PipelineConfig {
   openPositions: OpenPosition[];
   recentTrades: RecentTrade[];
 
+  /**
+   * M2 (audit-fix-plan-may26) — inputs for the B5_SessionRealizedRGate
+   * preflight gate. Both are optional: when omitted, B5 is fail-open
+   * (callers that haven't been updated still pass through). Populate
+   * from `getSessionPnlForSymbol(symbol)`:
+   *   sessionRealizedR        = pnl?.realizedR ?? null
+   *   sessionClosedTradeCount = (pnl?.closedWins ?? 0) + (pnl?.closedLosses ?? 0)
+   */
+  sessionRealizedR?: number | null;
+  sessionClosedTradeCount?: number;
+
   // Market data (provided externally from TwelveData)
   entryCandles: OHLC[];            // e.g. 50 candles on 15min
   htfCandleMap: Record<string, OHLC[]>;  // { "1h": [...], "4h": [...] }
@@ -106,6 +117,9 @@ export interface PipelineState {
   drawdownResult?: any;
   consecutiveLossesOk?: boolean;
   consecutiveLossesResult?: any;
+  /** M2 (audit-fix-plan-may26) — B5_SessionRealizedRGate verdict. */
+  sessionRealizedROk?: boolean;
+  sessionRealizedRResult?: any;
   inSession?: boolean;
   sessionResult?: any;
   noNews?: boolean;

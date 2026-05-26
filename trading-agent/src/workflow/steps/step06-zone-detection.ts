@@ -17,6 +17,7 @@ import { classifyZoneStrength } from "../../tools/zones/classifyZoneStrength.js"
 import { getKeyInstitutionalLevels } from "../../tools/zones/getKeyInstitutionalLevels.js";
 import { projectHTFZoneToLTF } from "../../tools/zones/projectHTFZoneToLTF.js";
 import { detectMitigationBlock } from "../../tools/zones/detectMitigationBlock.js";
+import { selectZonesByProximity } from "./zoneSelection.js";
 import type { PipelineConfig, PipelineState, StepResult } from "../types.js";
 
 export function executeStep6_ZoneDetection(
@@ -58,13 +59,23 @@ export function executeStep6_ZoneDetection(
 
   // ── D4: Classify Zone Strength (for each detected zone) ──
   toolsUsed.push("D4_ClassifyZoneStrength");
-  const allRawZones = [
-    ...(state.supportResistanceZones ?? []),
-    ...(state.supplyDemandZones ?? []),
-    ...(state.orderBlocks ?? []),
-  ];
+  // D3 (Phase 6, 2026-05-17): sort by proximity-to-spot and reserve a
+  // minimum slot for order blocks so OBs aren't silently dropped when
+  // SR/SD zones happen to be closer. Postmortem #287 flagged
+  // `ob_inventory_too_short` because the previous flat `.slice(0, 10)`
+  // ate all OBs when other zones crowded the head.
+  const allRawZones = selectZonesByProximity({
+    orderBlocks: state.orderBlocks ?? [],
+    otherZones: [
+      ...(state.supportResistanceZones ?? []),
+      ...(state.supplyDemandZones ?? []),
+    ],
+    currentPrice,
+    zoneLimit: 10,
+    obMinReserved: 3,
+  });
   state.zoneStrengths = new Map();
-  for (const zone of allRawZones.slice(0, 10)) {  // limit to top 10 for performance
+  for (const zone of allRawZones) {
     const strengthResult = classifyZoneStrength({
       zone,
       currentPrice,

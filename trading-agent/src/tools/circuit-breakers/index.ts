@@ -170,6 +170,67 @@ export function checkConsecutiveLosses(input: CheckConsecutiveLossesInput): Chec
 }
 
 /**
+ * M2 (audit-fix-plan-may26) — B5_SessionRealizedRGate.
+ *
+ * Pure decision function over today's realized R for a single symbol.
+ * Trips when `realizedR <= floor` (default −2R) with at least
+ * `minClosedTrades` (default 3) closed trades, capturing the
+ * chasing-losers cliff: the agent is most likely to revenge-trade
+ * after a string of small losses adds up to a clear loss day.
+ *
+ * Exposed as a step02-preflight tool so envelope mode benefits from the
+ * same floor that tools-mode already enforces inline in proposeSetup.
+ * The gate is fail-closed in the strict variant (default behaviour),
+ * fail-open when the caller passes no closed-trade data.
+ */
+export interface CheckSessionRealizedRInput {
+  symbol: string;
+  /** Today's realized R for this symbol, summed across closed trades. */
+  realizedR: number | null;
+  /** Count of closed trades that contributed to `realizedR`. */
+  closedTradeCount: number;
+  /** Floor in R units (negative). Default −2. */
+  floorR?: number;
+  /** Minimum closed-trade sample required to trip the gate. Default 3. */
+  minClosedTrades?: number;
+}
+
+export interface CheckSessionRealizedROutput {
+  canTrade: boolean;
+  realizedR: number | null;
+  closedTradeCount: number;
+  floorR: number;
+  reason?: string;
+}
+
+export function checkSessionRealizedR(
+  input: CheckSessionRealizedRInput,
+): CheckSessionRealizedROutput {
+  const floorR = typeof input.floorR === "number" ? input.floorR : -2;
+  const minClosedTrades = typeof input.minClosedTrades === "number" ? input.minClosedTrades : 3;
+  const closedTradeCount = input.closedTradeCount;
+  const realizedR = input.realizedR;
+  // Fail-open when we have no sample yet.
+  if (
+    realizedR == null
+    || !Number.isFinite(realizedR)
+    || closedTradeCount < minClosedTrades
+  ) {
+    return { canTrade: true, realizedR, closedTradeCount, floorR };
+  }
+  if (realizedR <= floorR) {
+    return {
+      canTrade: false,
+      realizedR,
+      closedTradeCount,
+      floorR,
+      reason: `session_realized_r_floor: symbol realizedR=${realizedR.toFixed(2)}R across ${closedTradeCount} closed trades today (floor=${floorR}R, n>=${minClosedTrades}); halting new arms`,
+    };
+  }
+  return { canTrade: true, realizedR, closedTradeCount, floorR };
+}
+
+/**
  * B3. CheckSessionFilter
  *
  * Session config for forex:

@@ -108,16 +108,16 @@ import { trailStopLoss } from "./tools/management/trailStopLoss.js";
 import { managePartialClose } from "./tools/management/managePartialClose.js";
 import { detectTradeExitSignal } from "./tools/management/detectTradeExitSignal.js";
 
-// ── State (M1-M7) ──
-import {
-  storeStructure,
-  getActiveStructures,
-  updateZoneStatus,
-  createSetup,
-  invalidateSetup,
-  getActiveSetups,
-  logTradeEvent,
-} from "./tools/state/index.js";
+// ── Setup proposal / mutation (M8-M9 — Phase 0 / Stage 0.3, 2026-05-17) ──
+// Tool-based replacements for the envelope's armedSetups[]/setupMutations[]
+// path. Wraps `runGateChain()` + insertSetup/publish/lineage.
+//
+// History: previously M1–M7 in-memory state CRUD tools occupied slots 1–7;
+// these were removed in Stage 0.4a (2026-05-17) as dead code — the live
+// worker (`worker/tick.ts → workflow/orchestrator.ts`) only invokes steps
+// 1–9 and never wrote to those in-memory Maps. Setup state of record lives
+// in Postgres `setups` + `setup_lineage`; the new M8/M9 below operate on it.
+import { proposeSetup, mutateSetup } from "./tools/setup/proposeMutate.js";
 
 // ── Multi-Symbol (N1-N3) ──
 import { scanSymbols, rankSetupsByQuality, getCorrelatedAssetBias } from "./tools/multi-symbol/index.js";
@@ -153,7 +153,7 @@ import {
   bulkRiskCalculation,
   bulkExecutionSafety,
   bulkScoringVerdict,
-  bulkTradeExecution,
+  // bulkTradeExecution removed in Stage 0.4a (depended on deleted step 14).
   bulkRunSteps,
   runFullAnalysis,
   runMarketScan,
@@ -888,45 +888,72 @@ registerTool("L5_DetectTradeExitSignal", "Detect opposing signals while in a tra
 }, detectTradeExitSignal);
 
 // ───────────────────────────────────────────────────────────────────────────
-// CATEGORY M — State Management
+// CATEGORY M — Setup proposal / mutation (M8-M9, Phase 0 / Stage 0.3)
+//
+// NOTE: legacy in-memory state tools M1_StoreStructure / M2_GetActiveStructures
+// / M3_UpdateZoneStatus / M4_CreateSetup / M5_InvalidateSetup /
+// M6_GetActiveSetups / M7_LogTradeEvent were REMOVED in Stage 0.4a
+// (2026-05-17) — they were never reached by the live worker tick path
+// and the setup state-of-record lives in Postgres. M8/M9 are the
+// supported tool surface for setup creation/mutation going forward.
 // ───────────────────────────────────────────────────────────────────────────
 
-registerTool("M1_StoreStructure", "Save a detected structure/zone to state", {
-  type: z.string(),
-  data: z.record(z.unknown()),
-  timeframe: z.string(),
-  symbol: z.string(),
-}, storeStructure);
+// Replaces the envelope-based armedSetups[]/setupMutations[] path with
+// direct tool calls. Each invocation runs `runGateChain()` and returns a
+// uniform { ok, ... } response so the LLM can revise on rejection.
+// Active under ATLAS prompt v3.0 when env AGENT_SETUP_INTERFACE="tools".
 
-registerTool("M2_GetActiveStructures", "Retrieve all active structures for a symbol", {
-  symbol: z.string(),
-  type: z.string().optional(),
-}, getActiveStructures);
+registerTool(
+  "M8_ProposeSetup",
+  "Propose a new armed trade setup. Runs the full gate chain (session lockout, htf_ambiguous, duplicate, RR floor with auto-stretch/deepen, stop-too-tight, entry-too-far, direction-conflict). On accept: inserts the row, publishes the dashboard event, appends lineage. On reject: returns {ok:false, reason, terminal, suggestion} so you can revise (terminal=false) or pivot to M9_MutateSetup an existing one (terminal=true).",
+  {
+    symbol: z.string().min(1),
+    direction: z.enum(["long", "short"]),
+    entry: z.number().finite().positive(),
+    stopLoss: z.number().finite().positive(),
+    takeProfit: z.number().finite().positive(),
+    riskRewardR: z.number().finite().positive(),
+    rationale: z.string().min(1).max(280),
+    expiresAt: z.string().datetime(),
+    clientSetupId: z.string().min(1).max(40).optional(),
+    sizeHint: z.number().finite().positive().optional(),
+    premiseVerb: z.string().max(40).optional(),
+    confluenceCount: z.number().int().nonnegative().optional(),
+    evidenceIds: z.array(z.string()).optional(),
+    htfAmbiguous: z.boolean().optional().describe("Self-flag: HTF bias is ambiguous. With htfBias+confluenceCount supplied, fires N1 conditional (terminal) only when against-bias + confluence<3."),
+    htfBias: z.enum(["long", "short", "neutral"]).optional().describe("Resolved HTF bias direction for the symbol this tick. Enables N1 conditional htf_ambiguous gate (Phase 2.7)."),
+    trendMatureLate: z.boolean().optional().describe("Self-flag: trend is late/exhausted. With htfBias supplied, fires N10 conditional (non-terminal) when continuation direction + no freshHtfFvgId."),
+    freshHtfFvgId: z.string().min(1).max(64).optional().describe("Evidence id of fresh HTF FVG justifying a late-trend continuation entry. Required to clear N10 when trendMatureLate=true and direction matches htfBias."),
+    eventWindowOk: z.boolean().optional().describe("Override session-open lockout window (news days)."),
+    overrideHtfAmbiguousReason: z.string().max(280).optional().describe("Justification for proposing through an htf_ambiguous self-flag. Suppresses the P2 block."),
+    ltfMssInsideOb: z.boolean().optional(),
+    divergenceConfirmed: z.boolean().optional(),
+    runId: z.string().optional(),
+    analysisId: z.number().int().positive().optional(),
+  },
+  proposeSetup,
+);
 
-registerTool("M3_UpdateZoneStatus", "Transition zone lifecycle", {
-  zoneId: z.string(),
-  newStatus: z.enum(["active", "weakened", "broken", "archived"]),
-  reason: z.string(),
-}, updateZoneStatus);
-
-registerTool("M4_CreateSetup", "Register a new trade setup", {
-  setupData: z.record(z.unknown()),
-}, createSetup);
-
-registerTool("M5_InvalidateSetup", "Mark setup as invalid", {
-  setupId: z.string(),
-  reason: z.string(),
-}, invalidateSetup);
-
-registerTool("M6_GetActiveSetups", "List all active/created setups", {
-  symbol: z.string().optional(),
-}, getActiveSetups);
-
-registerTool("M7_LogTradeEvent", "Append-only immutable event log (audit trail)", {
-  event: z.string(),
-  setupId: z.string().optional(),
-  data: z.record(z.unknown()),
-}, logTradeEvent);
+registerTool(
+  "M9_MutateSetup",
+  "Update or cancel an existing armed/triggered setup. Returns {ok:false, reason:'setup_not_mutable', currentStatus} if the setup has already closed/cancelled/expired — closes the silent-fail audit gap. For action='cancel' the lineage records the cancellation with your reason. For action='update' the patch + reason are appended; the L3 trail executor honours trailAnchorTf on the next pass.",
+  {
+    targetId: z.string().min(1).max(64).describe("DB setup id as string. Get this from the M8_ProposeSetup response or from a recent envelope-mode armed setup."),
+    action: z.enum(["update", "cancel"]),
+    reason: z.string().min(1).max(280),
+    patch: z.object({
+      entry: z.number().finite().positive().optional(),
+      stopLoss: z.number().finite().positive().optional(),
+      takeProfit: z.number().finite().positive().optional(),
+      riskRewardR: z.number().finite().positive().optional(),
+      expiresAt: z.string().datetime().optional(),
+      sizeHint: z.number().finite().positive().optional(),
+    }).optional(),
+    trailAnchorTf: z.string().optional(),
+    runId: z.string().optional(),
+  },
+  mutateSetup,
+);
 
 // ───────────────────────────────────────────────────────────────────────────
 // CATEGORY N — Multi-Symbol
@@ -1065,12 +1092,15 @@ registerTool("BULK_Step10_EntryConfirmation", "Run H1-H5 (candle close + recover
 registerTool("BULK_Step11_RiskCalculation", "Run D8+I1-I5 (blockers + SL + TP + RR + position size + exposure) in one call [GATE]", bulkConfigSchema, bulkRiskCalculation);
 registerTool("BULK_Step12_ExecutionSafety", "Run J1+J2 (spread monitor + correlation check) in one call [GATE]", bulkConfigSchema, bulkExecutionSafety);
 registerTool("BULK_Step13_ScoringVerdict", "Run K1-K3 (conflict resolution + score + checklist) in one call [GATE]", bulkConfigSchema, bulkScoringVerdict);
-registerTool("BULK_Step14_TradeExecution", "Run K4+K5+M4+M7+N3 (narrative + snapshot + setup + log + correlation) in one call", bulkConfigSchema, bulkTradeExecution);
+// BULK_Step14_TradeExecution removed in Stage 0.4a — it depended on the
+// in-memory M4_CreateSetup / M7_LogTradeEvent tools which are also gone.
+// Setup creation now flows through M8_ProposeSetup (LLM tools-mode) or the
+// envelope path (worker writes to Postgres directly).
 
 registerTool("BULK_RunSteps", "Run a custom range of steps (e.g. steps 3-8 for market analysis only)", {
   ...bulkConfigSchema,
-  from: z.number().min(1).max(14).describe("First step to run (1-14)"),
-  to: z.number().min(1).max(14).describe("Last step to run (1-14)"),
+  from: z.number().min(1).max(13).describe("First step to run (1-13; step 14 removed in Stage 0.4a)"),
+  to: z.number().min(1).max(13).describe("Last step to run (1-13; step 14 removed in Stage 0.4a)"),
 }, bulkRunSteps);
 
 // ── Mega-Tools (entire pipeline in ONE call) ──
@@ -1192,7 +1222,7 @@ registerTool(
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error("Trading Agent MCP Server running — 83 granular + 22 optimized tools registered");
+  console.error("Trading Agent MCP Server running — 78 granular + 21 optimized tools registered");
 }
 
 main().catch((err) => {

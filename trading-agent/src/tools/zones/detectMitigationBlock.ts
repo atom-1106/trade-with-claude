@@ -13,6 +13,10 @@ export interface DetectMitigationBlockInput {
   brokenZone: Zone;
   candles: OHLC[];
   breakDirection: "bullish" | "bearish";
+  /** Phase 6 D4 (2026-05-17): minutes window for `polarityFlippedRecentlyAt`.
+   *  Defaults to 60. The break is "recent" when (last candle ts − break ts)
+   *  is within this window. */
+  recentWindowMinutes?: number;
 }
 
 export interface MitigationBlock {
@@ -23,6 +27,13 @@ export interface MitigationBlock {
   retestOccurred: boolean;
   retestRejected: boolean;
   strength: number;
+  /** Phase 6 D4 (2026-05-17): ISO timestamp of the break candle when the
+   *  flip occurred within `recentWindowMinutes` of the last candle in the
+   *  input; null otherwise. The LLM treats non-null as a soft-positive
+   *  signal (high-EV mitigation entry candidate). */
+  polarityFlippedRecentlyAt: string | null;
+  /** Phase 6 D4: minutes between the break candle and the last candle. */
+  breakAgeMinutes: number | null;
 }
 
 export interface DetectMitigationBlockOutput {
@@ -97,6 +108,22 @@ export function detectMitigationBlock(input: DetectMitigationBlockInput): Detect
   if (brokenZone.strength >= 7) strength += 1; // strong original zone = strong flip
   strength = Math.min(10, strength);
 
+  // Phase 6 D4 (2026-05-17): age the break candle against the last candle
+  // in the input and flag it as recent within `recentWindowMinutes`.
+  const recentWindowMin = typeof input.recentWindowMinutes === "number" && input.recentWindowMinutes > 0
+    ? input.recentWindowMinutes
+    : 60;
+  const breakTimeMs = Date.parse(candles[breakIndex].timestamp);
+  const lastTimeMs = Date.parse(candles[candles.length - 1].timestamp);
+  let breakAgeMinutes: number | null = null;
+  let polarityFlippedRecentlyAt: string | null = null;
+  if (Number.isFinite(breakTimeMs) && Number.isFinite(lastTimeMs) && lastTimeMs >= breakTimeMs) {
+    breakAgeMinutes = (lastTimeMs - breakTimeMs) / 60_000;
+    if (breakAgeMinutes <= recentWindowMin) {
+      polarityFlippedRecentlyAt = candles[breakIndex].timestamp;
+    }
+  }
+
   return {
     mitigationBlock: {
       type,
@@ -106,6 +133,8 @@ export function detectMitigationBlock(input: DetectMitigationBlockInput): Detect
       retestOccurred,
       retestRejected,
       strength,
+      polarityFlippedRecentlyAt,
+      breakAgeMinutes,
     },
   };
 }

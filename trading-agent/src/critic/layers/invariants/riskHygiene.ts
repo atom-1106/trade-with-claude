@@ -17,7 +17,10 @@ import { clusterSigLayerA } from "../../clustering/signature.js";
 import type { InvariantRule, RuleFinding } from "./rule.js";
 
 const FILE_RISK = "src/tools/risk/index.ts";
-const FILE_STATE = "src/tools/state/index.ts";
+// Stage 0.4a: legacy in-memory `src/tools/state/index.ts` was deleted; the
+// closest live attribution for trade-event-derived hygiene findings is the
+// gate chain (where the entry was admitted in the first place).
+const FILE_STATE = "src/worker/gateChain.ts";
 
 interface EntryData {
   positionRiskPct?: unknown;

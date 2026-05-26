@@ -39,6 +39,10 @@ export const k = {
   htfBias: (s: string) => `htf_bias:${s}`,
   lastAnalysis: (s: string, tf: Timeframe) => `last_analysis:${s}:${tf}`,
   tickLock: (s: string) => `lock:tick:${s}`,
+  /** Atlas v2.5 — ring buffer of recent armed-setup rejections (LIST,
+   *  newest at HEAD via LPUSH, capped via LTRIM). Read by the dashboard
+   *  to surface why no setups are being created despite armed counts. */
+  setupRejectionsRecent: "setup_rejections:recent",
 };
 
 export const channels = {
