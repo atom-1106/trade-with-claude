@@ -358,6 +358,16 @@ export interface DeepenEntryInput {
    *  the side closer to SL so the deepen never crosses the zone edge. */
   zoneHigh?: number | null;
   zoneLow?: number | null;
+  /** I1 (2026-05-30) — current spot price. When provided, the deepen is
+   *  SKIPPED if `|spot - newEntry| / |entry - stopLoss| > 0.5R`. The 30-
+   *  setup forensic review (S547 +4.96R missed, S538 +2.71R, S532 +3.13R,
+   *  S529, S527, S544, S543, S542, S536) showed cosmetic RR round-up
+   *  pushing entries outside their volatility envelope; price ran to TP
+   *  unfilled. Counter-evidence S523 (deepen → fast fill → +2R TP) shows
+   *  the mechanism is fine when fill latency is short. The 0.5R cap
+   *  preserves S523-class fast-fills while killing S547-class no-fills.
+   *  Null/undefined ⇒ legacy behaviour (no striking-distance check). */
+  currentSpot?: number | null;
 }
 
 export interface DeepenEntryResult {
@@ -426,6 +436,25 @@ export function tryDeepenEntry(input: DeepenEntryInput): DeepenEntryResult {
   const newRr = Math.round((newReward / newRisk) * 100) / 100;
   if (newRr < minRr) {
     return noop(`max deepen 0.25*ATR lifts RR only to ${newRr} (<${minRr})`);
+  }
+  // I1 (2026-05-30) — striking-distance guard. If the deepened entry would
+  // sit more than 0.5 × original-R away from current spot, the limit is
+  // outside the volatility envelope; price is far more likely to run to
+  // TP than to retrace to fill the deepened entry. Skip the deepen and
+  // let the caller's minRR gate decide what to do (reject as
+  // rr_below_threshold, which is the correct outcome — these proposals
+  // were never going to fill).
+  if (
+    typeof input.currentSpot === "number"
+    && Number.isFinite(input.currentSpot)
+    && input.currentSpot > 0
+  ) {
+    const distanceR = Math.abs(input.currentSpot - newEntry) / risk;
+    if (distanceR > 0.5) {
+      return noop(
+        `striking_distance_exceeded: |spot-newEntry|/R=${distanceR.toFixed(2)} > 0.5 (spot=${input.currentSpot}, newEntry=${round5(newEntry)}, R=${risk.toFixed(5)})`,
+      );
+    }
   }
   return {
     applied: true,

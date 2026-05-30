@@ -314,12 +314,39 @@ export async function reevaluateAtlasSetups(
       const createdAtMs = createdMs;
       const ageMs = now.getTime() - createdAtMs;
       const STALENESS_AGE_MS = 90 * 60_000;
+      // I7 (2026-05-30 forensic): when ltfAtrPersisted is missing
+      // (older arms / Redis miss), fall back to max(5×stopDistance,
+      // 0.5%×price) so the H3 staleness gate doesn't silently skip.
+      // Suspected cause of S539-class "patience patterns" never being
+      // auto-cancelled.
+      let stalenessFloorOverride: number | null = null;
+      if (ltfAtrPersisted == null || ltfAtrPersisted <= 0) {
+        const entryForFallback = typeof row.entry === "number" && Number.isFinite(row.entry)
+          ? row.entry
+          : (typeof payload.entry === "number" && Number.isFinite(payload.entry)
+            ? (payload.entry as number)
+            : null);
+        const stopForFallback = typeof row.stop === "number" && Number.isFinite(row.stop)
+          ? row.stop
+          : (typeof payload.stopLoss === "number" && Number.isFinite(payload.stopLoss)
+            ? (payload.stopLoss as number)
+            : null);
+        if (entryForFallback != null && stopForFallback != null) {
+          const stopDistFb = Math.abs(entryForFallback - stopForFallback);
+          // Floor: whichever is larger so we don't get fooled by a
+          // micro-stop on a high-priced symbol or a high-priced stop on
+          // a low-priced symbol.
+          stalenessFloorOverride = Math.max(5 * stopDistFb, 0.005 * entryForFallback);
+        }
+      }
       if (
         Number.isFinite(createdAtMs)
         && createdAtMs > 0
         && ageMs >= STALENESS_AGE_MS
-        && ltfAtrPersisted != null
-        && ltfAtrPersisted > 0
+        && (
+          (ltfAtrPersisted != null && ltfAtrPersisted > 0)
+          || (stalenessFloorOverride != null && stalenessFloorOverride > 0)
+        )
       ) {
         const entryForApproach = typeof row.entry === "number" && Number.isFinite(row.entry)
           ? row.entry
@@ -340,7 +367,9 @@ export async function reevaluateAtlasSetups(
             const d = entryForApproach < lo ? lo - entryForApproach : entryForApproach - hi;
             if (d < nearest) nearest = d;
           }
-          const floor = 1.5 * ltfAtrPersisted;
+          const floor = ltfAtrPersisted != null && ltfAtrPersisted > 0
+            ? 1.5 * ltfAtrPersisted
+            : (stalenessFloorOverride ?? 0);
           if (Number.isFinite(nearest) && nearest > floor) {
             await deps.patchPayload(row.id, {
               expired: true,
@@ -363,6 +392,7 @@ export async function reevaluateAtlasSetups(
                 ageMinutes: Math.round(ageMs / 60_000),
                 nearestApproachFromEntry: nearest,
                 ltfAtr: ltfAtrPersisted,
+                stalenessFloorOverride,
                 floor,
               },
             });

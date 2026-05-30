@@ -51,14 +51,19 @@ export type GateReason =
   | "dead_session_arm_blocked"   // L1 (declared here for shared type)
   | "stop_too_tight"
   | "entry_too_far"
-  | "direction_conflict";
+  | "direction_conflict"
+  // I3/I4/I9 (2026-05-30, 30-setup forensic review)
+  | "entry_wrong_side"             // I3 — limit on chase side for fade rationale
+  | "premise_geometry_mismatch"    // I4 — sweep/reclaim premise vs entry side
+  | "zone_role_mismatch";          // I9 — rationale role contradicts evidence
 
 /** Kinds of in-place adjustment applied on accept. Surfaced to the caller
  *  so the LLM-facing tool response can echo them back (Phase 2 item 6). */
 export type AdjustmentKind =
   | "auto_stretched_tp"
   | "auto_deepened_entry"
-  | "size_scaled";
+  | "size_scaled"
+  | "regime_softened";
 
 export interface AppliedAdjustment {
   kind: AdjustmentKind;
@@ -173,6 +178,28 @@ export interface GateContext {
   }>;
   /** M3: how recent a polarity flip must be to count (default 240 min). */
   polarityWindowMinutes?: number;
+
+  // ── 30-setup forensic review additions (2026-05-30) ──────────────────
+
+  /** I4/I9: id-keyed evidence lookup so the chain can resolve
+   *  rationale references like `z_5` / `lp_1` to their kind, role,
+   *  price, and zone band. Returns null when the id isn't in evidence.
+   *  Built by `gateShapeContext.buildStretchAndZoneBand`. */
+  lookupRef?: (id: string) => {
+    kind: string;
+    role: string | null;
+    price: number | null;
+    high: number | null;
+    low: number | null;
+  } | null;
+  /** I8: gate operation type. `"create"` runs the full RR floor;
+   *  `"update_in_profit"` skips the RR floor (the trade is already
+   *  in flight; floors are for fresh proposals). Default `"create"`. */
+  gateOp?: "create" | "update_in_profit";
+  /** I12: feature flag. When true, regime hard-veto becomes a soft
+   *  confidence penalty for high-RR contra-trend setups (`rrTarget≥4`
+   *  AND tight stop). Default false (preserves existing behaviour). */
+  regimeSoftenHighRr?: boolean;
 }
 
 export interface AcceptResult {
@@ -261,6 +288,30 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
       detail = `against-htf (${armed.direction} vs htf=${ctx.htfBias}) + confluence=${conf} < 3`;
     }
     if (conditionalBlock) {
+      // I12 (2026-05-30 forensic) — regime soften for high-RR tight-stop
+      // setups. Several S522-S551 cancelled-by-htf_ambiguous setups had
+      // RR≥4 with stops at <1.2× minStopDistance: structurally compact
+      // setups whose payoff covers the regime risk. When the env flag
+      // is on, soften the veto by letting these through with a tagged
+      // rationale.
+      const rrPlanned = typeof armed.riskRewardR === "number" ? armed.riskRewardR : 0;
+      const stopDist = Math.abs(armed.entry - armed.stopLoss);
+      const tightStop = typeof ctx.minStopDistance === "number"
+        && Number.isFinite(ctx.minStopDistance)
+        && ctx.minStopDistance > 0
+        && stopDist <= ctx.minStopDistance * 1.2;
+      if (ctx.regimeSoftenHighRr && rrPlanned >= 4 && tightStop) {
+        adjustments.push({
+          kind: "regime_softened",
+          detail: {
+            gate: "htf_ambiguous",
+            rrPlanned,
+            stopDistance: stopDist,
+            minStopDistance: ctx.minStopDistance,
+            originalDetail: detail,
+          },
+        });
+      } else {
       const msg = `htf_ambiguous: ${detail}; setup not armed (set BLOCK_HTF_AMBIGUOUS=false to disable)`;
       return {
         ok: false,
@@ -274,6 +325,7 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
           direction: armed.direction,
         },
       };
+      }
     }
   }
 
@@ -429,8 +481,15 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
   }
 
   // ---- P5 RR floor with R3/R4 auto-adjust (non-terminal on reject) ----
+  // I8 (2026-05-30): when `gateOp === "update_in_profit"`, the trade is
+  // already in flight. The RR floor is for fresh proposals; enforcing it
+  // on in-profit updates created the S533 `rule_too_strict` PM finding
+  // (agent forced to inflate TP to keep the trade alive on expiry-shift,
+  // then price reversed). Skip the floor entirely on in-profit updates.
   let working: ArmedSetup = armed;
+  const skipRrFloor = ctx.gateOp === "update_in_profit";
   if (
+    !skipRrFloor &&
     typeof ctx.minRr === "number" &&
     Number.isFinite(ctx.minRr) &&
     ctx.minRr > 0 &&
@@ -478,6 +537,9 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
         atr: typeof ctx.atr1m === "number" ? ctx.atr1m : null,
         zoneHigh: band?.high ?? null,
         zoneLow: band?.low ?? null,
+        // I1 (2026-05-30) — striking-distance guard. Skip cosmetic RR
+        // round-up when price is already too far from the deepened entry.
+        currentSpot: typeof ctx.spot === "number" ? ctx.spot : null,
       });
       if (deepen.applied) {
         working = {
@@ -695,6 +757,126 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
             tpDistance,
           },
         };
+      }
+    }
+  }
+
+  // ---- I3 (2026-05-30 forensic): entry_wrong_side --------------------
+  // When rationale uses fade/reversal language ("fade", "reclaim",
+  // "reversal", "premium/discount"), the entry must be on the FADE side
+  // of spot, not chasing through it. P7 entry_too_far has a generous
+  // tolerance (max(1.5×ATR, stopDistance)) that lets chase-side fade
+  // entries inside the band slip through. We use a tighter
+  // 0.1×stopDistance tolerance for fade-keyword rationales only —
+  // breakout setups are unaffected. Runs AFTER P7 so the broader
+  // entry_too_far gate fires first on egregious chase entries.
+  {
+    const rationale = (working.rationale ?? "").toString();
+    const isFadeStyle = /\b(?:fade|reversal|premium|discount|rejection)\b/i.test(rationale);
+    const spot = typeof ctx.spot === "number" && Number.isFinite(ctx.spot) ? ctx.spot : null;
+    const stopDist = Math.abs(working.entry - working.stopLoss);
+    if (isFadeStyle && spot != null && stopDist > 0) {
+      const tol = 0.1 * stopDist;
+      const isLong = working.entry > working.stopLoss;
+      const wrongSide = isLong
+        ? working.entry - spot > tol
+        : spot - working.entry > tol;
+      if (wrongSide) {
+        const msg = `entry_wrong_side: fade-style rationale but entry=${working.entry} is on chase side of spot=${spot} (tol=${tol.toFixed(5)}, stopDist=${stopDist.toFixed(5)})`;
+        return {
+          ok: false,
+          reason: "entry_wrong_side",
+          terminal: true,
+          message: msg,
+          context: {
+            entry: working.entry,
+            spot,
+            stopLoss: working.stopLoss,
+            tolerance: tol,
+            stopDistance: stopDist,
+            isLong,
+          },
+        };
+      }
+    }
+  }
+
+  // ---- I4 (2026-05-30 forensic): premise_geometry_mismatch -----------
+  // When rationale claims "sweep of lp_X" or "reclaim of z_X", the entry
+  // side must be consistent with that level's price. Whitelist
+  // anticipatory language ("anticipating", "before sweep", "front-running").
+  if (typeof ctx.lookupRef === "function") {
+    const rationale = (working.rationale ?? "").toString();
+    const anticipatory =
+      /\b(?:anticipating|anticipate|front-?running|before\s+sweep|before\s+reclaim)\b/i.test(rationale);
+    if (!anticipatory) {
+      const m = rationale.match(/(?:sweep|reclaim)\s+(?:of\s+)?((?:lp|z)_\d+)/i);
+      if (m) {
+        const refId = m[1].toLowerCase();
+        const ref = ctx.lookupRef(refId);
+        if (ref && typeof ref.price === "number" && Number.isFinite(ref.price)) {
+          const isLong = working.entry > working.stopLoss;
+          const refAbove = ref.price > working.entry;
+          const mismatch = (isLong && refAbove) || (!isLong && !refAbove);
+          if (mismatch) {
+            const msg = `premise_geometry_mismatch: rationale claims sweep/reclaim of ${refId} @${ref.price} but entry ${isLong ? "long" : "short"} @${working.entry} is on wrong side`;
+            return {
+              ok: false,
+              reason: "premise_geometry_mismatch",
+              terminal: true,
+              message: msg,
+              context: {
+                refId,
+                refPrice: ref.price,
+                refKind: ref.kind,
+                refRole: ref.role,
+                entry: working.entry,
+                stopLoss: working.stopLoss,
+                isLong,
+              },
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // ---- I9 (2026-05-30 forensic): zone_role_mismatch ------------------
+  // When rationale labels "z_X resistance" or "z_X support", that label
+  // must agree with the evidence. Calling resistance "support" (or vice
+  // versa) is a categorical reasoning error correlated with same-side
+  // blowouts in S522-S551.
+  if (typeof ctx.lookupRef === "function") {
+    const rationale = (working.rationale ?? "").toString();
+    const re = /(z_\d+)\s+(resistance|support|buyside|sellside)/gi;
+    let zm: RegExpExecArray | null;
+    while ((zm = re.exec(rationale)) !== null) {
+      const refId = zm[1].toLowerCase();
+      const claimedRole = zm[2].toLowerCase();
+      const ref = ctx.lookupRef(refId);
+      if (ref && typeof ref.role === "string" && ref.role.length > 0) {
+        const actualRole = ref.role.toLowerCase();
+        const matches =
+          actualRole === claimedRole ||
+          (actualRole === "support" && claimedRole === "sellside") ||
+          (actualRole === "sellside" && claimedRole === "support") ||
+          (actualRole === "resistance" && claimedRole === "buyside") ||
+          (actualRole === "buyside" && claimedRole === "resistance");
+        if (!matches) {
+          const msg = `zone_role_mismatch: rationale calls ${refId} "${claimedRole}" but evidence role is "${actualRole}"`;
+          return {
+            ok: false,
+            reason: "zone_role_mismatch",
+            terminal: true,
+            message: msg,
+            context: {
+              refId,
+              claimedRole,
+              actualRole,
+              refPrice: ref.price,
+            },
+          };
+        }
       }
     }
   }

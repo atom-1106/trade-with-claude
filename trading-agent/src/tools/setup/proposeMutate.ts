@@ -375,10 +375,10 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
   // it does in envelope mode. A miss (legacy worker, slow Redis, etc.)
   // falls back to the previous empty/null context.
   const shape = await readToolGateShape(args.symbol);
-  const { stretchCandidates: _stretchCandidates, findZoneBand: _findZoneBand } =
+  const { stretchCandidates: _stretchCandidates, findZoneBand: _findZoneBand, lookupRef: _lookupRef } =
     shape
       ? buildStretchAndZoneBand(shape.evidence, shape.htfHighs, shape.htfLows)
-      : { stretchCandidates: [] as number[], findZoneBand: ((_: number) => null) as (entry: number) => { high: number; low: number } | null };
+      : { stretchCandidates: [] as number[], findZoneBand: ((_: number) => null) as (entry: number) => { high: number; low: number } | null, lookupRef: ((_id: string) => null) as (id: string) => { kind: string; role: string; price: number; high: number; low: number } | null };
 
   const ctx: GateContext = {
     symbol: args.symbol,
@@ -406,6 +406,14 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
     // to empty/null and R3 auto-stretch / R4 deepen-entry could not fire.
     stretchCandidates: _stretchCandidates,
     findZoneBand: _findZoneBand,
+    // I3/I4/I9 (2026-05-30 forensic) — evidence lookup for premise &
+    // zone-role checks. Falls back to () => null when no shape snapshot.
+    lookupRef: _lookupRef,
+    // I12 (2026-05-30 forensic) — soft regime veto when planned RR ≥ 4
+    // and stop is tight. Off by default; flip on via env when ready.
+    regimeSoftenHighRr: process.env.GATE_REGIME_SOFTEN_HIGH_RR === "true",
+    // gateOp defaults to "create" for fresh proposals.
+    gateOp: "create",
     // E2 circuit breaker (Phase 6, 2026-05-17). Disabled in tools mode:
     // the M8_ProposeSetup / M9_MutateSetup path is reached only after the
     // agent has deliberated, and tooling tests inject a trimmed config.
@@ -417,10 +425,11 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
   };
 
   // ── M2 / L1 (audit-fix-plan-may26): session-level early rejects ─────
-  // Both gates are GATE_STRICT_V1-flagged. M2 rejects when today's
-  // realized R for the symbol is at or below -2R with ≥3 closed trades
-  // (chasing-losers cliff). L1 rejects when the current session is
-  // classified `dead` by B3_CheckSessionFilter (no real liquidity).
+  // M2 (realized-R floor) remains behind GATE_STRICT_V1 — it's cohort-
+  // disruptive when newly enabled. L1 (dead-session) was upgraded to
+  // default-on by I6 (30-setup forensic 2026-05-30): proposals into dead
+  // sessions accounted for ~10% of S522-S551 cancels with zero good
+  // outcomes. Keeping it strict-flagged created the cluster.
   if (process.env.GATE_STRICT_V1 === "true") {
     try {
       const pnl = await getSessionPnlForSymbol(args.symbol);
@@ -440,6 +449,10 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
         symbol: args.symbol, error: (err as Error).message,
       });
     }
+  }
+  // L1 dead-session check: default-on (I6, 2026-05-30). Set
+  // GATE_DISABLE_DEAD_SESSION=true to revert.
+  if (process.env.GATE_DISABLE_DEAD_SESSION !== "true") {
     try {
       const nowDate = deps.now();
       const dayNames = [
@@ -787,6 +800,33 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
       }
     }
 
+    // I11 (2026-05-30 forensic): wasted_proposal_cycle telemetry. When
+    // a setup is cancelled within 60s of arming AND was never triggered,
+    // tag the lineage payload so critic/dashboard can aggregate the
+    // "agent-flip-flopping" cohort (S533/S540 classes from the 30-setup
+    // review).
+    let wastedProposalCycle = false;
+    let proposalLifespanMs: number | null = null;
+    if (
+      summary.status === "armed"
+      && typeof summary.armedAt === "string"
+      && summary.armedAt.length > 0
+    ) {
+      const armedMs = Date.parse(summary.armedAt);
+      if (Number.isFinite(armedMs)) {
+        proposalLifespanMs = deps.now().getTime() - armedMs;
+        if (proposalLifespanMs >= 0 && proposalLifespanMs < 60_000) {
+          wastedProposalCycle = true;
+          log.warn("mutateSetup.cancel.wasted_proposal_cycle", {
+            setupId: setupIdNum,
+            symbol: summary.symbol,
+            lifespanMs: proposalLifespanMs,
+            reason: args.reason,
+          });
+        }
+      }
+    }
+
     void deps.appendSetupLineage({
       setupId: setupIdNum,
       eventKind: useClosedEventKind ? "closed" : "cancelled",
@@ -801,6 +841,8 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
         // "Cancelled (manual close)" while the status column reads "closed".
         cancelIntent: useClosedEventKind ? args.reason : null,
         earlyCancelOutcome,
+        wastedProposalCycle,
+        proposalLifespanMs,
       },
     });
     try {
@@ -896,10 +938,10 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
     // re-gate path so M9 patches can benefit from R3/R4/R8 the same
     // way M8 proposals do.
     const mutateShape = await readToolGateShape(summary.symbol);
-    const { stretchCandidates: _mutateStretch, findZoneBand: _mutateFindZoneBand } =
+    const { stretchCandidates: _mutateStretch, findZoneBand: _mutateFindZoneBand, lookupRef: _mutateLookupRef } =
       mutateShape
         ? buildStretchAndZoneBand(mutateShape.evidence, mutateShape.htfHighs, mutateShape.htfLows)
-        : { stretchCandidates: [] as number[], findZoneBand: ((_: number) => null) as (entry: number) => { high: number; low: number } | null };
+        : { stretchCandidates: [] as number[], findZoneBand: ((_: number) => null) as (entry: number) => { high: number; low: number } | null, lookupRef: ((_id: string) => null) as (id: string) => { kind: string; role: string; price: number; high: number; low: number } | null };
     const mutateCtx: GateContext = {
       symbol: summary.symbol,
       lockout: { blocked: false, window: null, message: "", minutesUntilUnlock: null },
@@ -923,6 +965,13 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
       // propose path uses; lets R3/R4/R8 fire on patches as well.
       stretchCandidates: _mutateStretch,
       findZoneBand: _mutateFindZoneBand,
+      // I3/I4/I9 (2026-05-30) — wired on the re-gate path too.
+      lookupRef: _mutateLookupRef,
+      regimeSoftenHighRr: process.env.GATE_REGIME_SOFTEN_HIGH_RR === "true",
+      // I8 (2026-05-30 forensic) — when re-gating an in-flight setup,
+      // skip RR-floor enforcement so expiry shifts/TP nudges aren't
+      // forced to inflate TP and produce `rule_too_strict` PM findings.
+      gateOp: summary.status === "triggered_open" ? "update_in_profit" : "create",
       recentLossCount: 0,
       circuitBreakerLossThreshold: 0,
       circuitBreakerWindowHours: 2,

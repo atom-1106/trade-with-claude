@@ -97,6 +97,17 @@ export function buildStretchAndZoneBand(
 ): {
   stretchCandidates: number[];
   findZoneBand: (entry: number) => { high: number; low: number } | null;
+  /** I4/I9 (2026-05-30) — id-keyed lookup of any evidence ref by its
+   *  `id` (e.g. "z_5", "lp_1"). Returns the kind, role (when present),
+   *  representative price, and zone bounds. Powers
+   *  `sweep_before_entry` (I4) and `zone_role_consistency` (I9). */
+  lookupRef: (id: string) => {
+    kind: string;
+    role: string | null;
+    price: number | null;
+    high: number | null;
+    low: number | null;
+  } | null;
 } {
   const stretchCandidates: number[] = [];
   if (Array.isArray(htfHighs)) {
@@ -142,5 +153,43 @@ export function buildStretchAndZoneBand(
     return null;
   }
 
-  return { stretchCandidates, findZoneBand };
+  // I4/I9 — id-keyed evidence lookup. Pre-build a map for O(1) access.
+  const refMap = new Map<string, {
+    kind: string;
+    role: string | null;
+    price: number | null;
+    high: number | null;
+    low: number | null;
+  }>();
+  if (Array.isArray(evidence)) {
+    for (const e of evidence) {
+      if (typeof e?.id !== "string" || e.id.length === 0) continue;
+      const data = (e.data as Record<string, unknown> | undefined) ?? {};
+      const rawRole = typeof data.role === "string" ? data.role.toLowerCase() : null;
+      const role = rawRole === "support" || rawRole === "resistance"
+        || rawRole === "buyside" || rawRole === "sellside"
+        ? rawRole
+        : null;
+      const price =
+        typeof data.price === "number" && Number.isFinite(data.price)
+          ? data.price
+          : typeof data.level === "number" && Number.isFinite(data.level)
+            ? data.level
+            : null;
+      const high = typeof data.high === "number" && Number.isFinite(data.high) ? data.high : null;
+      const low = typeof data.low === "number" && Number.isFinite(data.low) ? data.low : null;
+      // De-dup: keep the FIRST entry for an id (evidence shouldn't
+      // duplicate, but if it does the first wins to preserve stable
+      // gate behaviour across ticks).
+      if (!refMap.has(e.id)) {
+        refMap.set(e.id, { kind: e.kind, role, price, high, low });
+      }
+    }
+  }
+
+  function lookupRef(id: string) {
+    return refMap.get(id) ?? null;
+  }
+
+  return { stretchCandidates, findZoneBand, lookupRef };
 }

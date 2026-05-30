@@ -16,7 +16,7 @@
  *  - mutateSetup setup_not_found
  *  - mutateSetup invalid_input guards
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   proposeSetup,
   mutateSetup,
@@ -72,6 +72,24 @@ function withMockedDeps(over: Parameters<typeof _setProposeMutateDeps>[0] = {}) 
 
 afterEach(() => {
   _setProposeMutateDeps(null);
+});
+
+// I6 (2026-05-30 forensic): the L1 dead-session check is now default-on
+// in proposeSetup (was GATE_STRICT_V1-flagged). These tool-level tests
+// inject mock deps but don't stub `checkSessionFilter`, so the test
+// clock (14:00 UTC) can be classified `dead` for some symbols. Disable
+// the gate for unit tests that focus on tool wiring; dedicated tests
+// for the L1 gate live alongside the M2 strict-flag tests.
+const _prevDisableDeadSession = process.env.GATE_DISABLE_DEAD_SESSION;
+beforeEach(() => {
+  process.env.GATE_DISABLE_DEAD_SESSION = "true";
+});
+afterEach(() => {
+  if (_prevDisableDeadSession === undefined) {
+    delete process.env.GATE_DISABLE_DEAD_SESSION;
+  } else {
+    process.env.GATE_DISABLE_DEAD_SESSION = _prevDisableDeadSession;
+  }
 });
 
 describe("proposeSetup", () => {

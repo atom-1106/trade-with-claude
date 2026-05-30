@@ -119,6 +119,16 @@ export interface OutcomeJobDeps {
     startInclusive: Date,
     endInclusive: Date,
   ) => Promise<OHLC[]>;
+  /** I2 (2026-05-30 forensic) — auto_trail_be_plus. When invoked the
+   *  caller must move the live `setups.stop` column to `newStop` AND
+   *  stamp `slLocked: true` + `beTrailedAt` on payload so subsequent
+   *  outcome detection treats a touch as `be_stop` (positive R), not
+   *  `sl_hit`. Optional — callers that omit it disable auto-trail. */
+  applyStopUpdate?: (
+    id: number,
+    newStop: number,
+    payloadPatch: Record<string, unknown>,
+  ) => Promise<void>;
 }
 
 let depsOverride: OutcomeJobDeps | null = null;
@@ -173,6 +183,17 @@ function realDeps(): OutcomeJobDeps {
     getCandlesBetween: async (symbol, startInclusive, endInclusive) => {
       const { getCandlesBetween } = await import("../../db/timescale.js");
       return getCandlesBetween(symbol, "1min", startInclusive, endInclusive, 5000);
+    },
+    applyStopUpdate: async (id, newStop, patch) => {
+      // I2 (2026-05-30): single transaction so the column move and the
+      // payload flag (slLocked / beTrailedAt) are committed atomically.
+      await getPool().query(
+        `UPDATE setups
+            SET stop = $2::double precision,
+                payload = COALESCE(payload, '{}'::jsonb) || $3::jsonb
+          WHERE id = $1`,
+        [id, newStop, JSON.stringify(patch)],
+      );
     },
   };
 }
@@ -404,6 +425,85 @@ export async function detectOutcomes(
           : typeof originalRiskRaw === "number" && Number.isFinite(originalRiskRaw) && originalRiskRaw > 0
             ? originalRiskRaw
             : null;
+
+      // I2 (2026-05-30 forensic) — auto_trail_be_plus. Atlas's prompt
+      // tells the LLM to lock-in MFE at >= 1R but the 30-setup forensic
+      // showed it rarely does. This deterministic rail forces SL → entry
+      // ± 0.3R when peak favourable excursion since trigger reaches
+      // 1.5R AND the live stop has not already been trailed past that
+      // mark. Disabled when env flag is set, when applyStopUpdate dep is
+      // missing, when the row already has `slLocked` true, or when we
+      // can't compute a denominator.
+      if (
+        deps.applyStopUpdate
+        && process.env.GATE_DISABLE_AUTO_TRAIL !== "true"
+        && row.direction
+        && typeof row.entry === "number" && Number.isFinite(row.entry)
+        && typeof row.stop === "number" && Number.isFinite(row.stop)
+        && originalRisk != null && originalRisk > 0
+        && (payload as { slLocked?: unknown }).slLocked !== true
+      ) {
+        const dirSign = row.direction === "long" ? 1 : -1;
+        let bestFavourableR = 0;
+        for (const c of candidates) {
+          const fav = row.direction === "long"
+            ? Number(c.high) - row.entry
+            : row.entry - Number(c.low);
+          if (Number.isFinite(fav)) {
+            const favR = fav / originalRisk;
+            if (favR > bestFavourableR) bestFavourableR = favR;
+          }
+        }
+        const carriedMfeR = (payload as { mfeR?: unknown }).mfeR;
+        const mfeR = typeof carriedMfeR === "number" && Number.isFinite(carriedMfeR)
+          ? Math.max(carriedMfeR, bestFavourableR)
+          : bestFavourableR;
+        if (mfeR >= 1.5) {
+          const targetStop = row.entry + dirSign * 0.3 * originalRisk;
+          // Only move if the new stop is STRICTLY tighter than current
+          // (long: targetStop > row.stop; short: targetStop < row.stop).
+          const tighter = row.direction === "long"
+            ? targetStop > row.stop
+            : targetStop < row.stop;
+          if (tighter) {
+            const previousStop = row.stop;
+            try {
+              await deps.applyStopUpdate(row.id, targetStop, {
+                slLocked: true,
+                beTrailedAt: new Date().toISOString(),
+                autoTrailBePlusFromMfeR: mfeR,
+                autoTrailPreviousStop: previousStop,
+                mfeR,
+              });
+              // Mutate in-memory row so evaluateOutcome below uses new stop.
+              (row as { stop: number }).stop = targetStop;
+              void appendSetupLineage({
+                setupId: row.id,
+                eventKind: "updated",
+                runId: input.runId,
+                source: "outcome_job",
+                payload: {
+                  symbol: row.symbol,
+                  reason: "auto_trail_be_plus",
+                  mfeR,
+                  previousStop,
+                  newStop: targetStop,
+                  entry: row.entry,
+                  originalRisk,
+                  direction: row.direction,
+                },
+              });
+            } catch (err) {
+              log.warn("detectOutcomes: auto_trail_be_plus failed", {
+                symbol: row.symbol,
+                setupId: row.id,
+                error: (err as Error).message,
+              });
+            }
+          }
+        }
+      }
+
       for (const c of candidates) {
         const o = evaluateOutcome(row, c, originalRisk);
         if (o) { firedAt = c; firedOutcome = o; break; }
