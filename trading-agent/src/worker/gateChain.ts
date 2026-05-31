@@ -761,28 +761,31 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
     }
   }
 
-  // ---- I3 (2026-05-30 forensic): entry_wrong_side --------------------
-  // When rationale uses fade/reversal language ("fade", "reclaim",
-  // "reversal", "premium/discount"), the entry must be on the FADE side
-  // of spot, not chasing through it. P7 entry_too_far has a generous
-  // tolerance (max(1.5×ATR, stopDistance)) that lets chase-side fade
-  // entries inside the band slip through. We use a tighter
-  // 0.1×stopDistance tolerance for fade-keyword rationales only —
-  // breakout setups are unaffected. Runs AFTER P7 so the broader
-  // entry_too_far gate fires first on egregious chase entries.
+  // ---- I3 (2026-05-31 forensic refactor): entry_wrong_side -----------
+  // Rationale-agnostic, purely geometric chase-side cap. Replaces the
+  // 2026-05-30 keyword-gated form (which depended on rationale matching
+  // /fade|reversal|premium|discount|rejection/ — missed S555 "Entry on
+  // reclaim" and S560 "FVG rejection" because the regex didn't cover
+  // every counter-momentum verb). Per the BTC/USD post-fix walkthrough,
+  // chase-side LIMIT entries beyond ~0.2×stopDistance are fragile
+  // regardless of premise: by the time the limit fills, the candle has
+  // already proven the next bar against the trade.
+  //
+  // Universal rule: chase-side distance must be ≤ 0.2 × stopDistance.
+  // Continuation/breakout setups should arm at-or-near spot or wait for
+  // spot to come closer; the tighter discipline is intentional. P7
+  // entry_too_far still runs first as the coarser backstop
+  // (max(1.5×ATR, stopDistance)); I3 fires on subtler chase entries
+  // P7 lets through.
   {
-    const rationale = (working.rationale ?? "").toString();
-    const isFadeStyle = /\b(?:fade|reversal|premium|discount|rejection)\b/i.test(rationale);
     const spot = typeof ctx.spot === "number" && Number.isFinite(ctx.spot) ? ctx.spot : null;
     const stopDist = Math.abs(working.entry - working.stopLoss);
-    if (isFadeStyle && spot != null && stopDist > 0) {
-      const tol = 0.1 * stopDist;
+    if (spot != null && stopDist > 0) {
+      const tol = 0.2 * stopDist;
       const isLong = working.entry > working.stopLoss;
-      const wrongSide = isLong
-        ? working.entry - spot > tol
-        : spot - working.entry > tol;
-      if (wrongSide) {
-        const msg = `entry_wrong_side: fade-style rationale but entry=${working.entry} is on chase side of spot=${spot} (tol=${tol.toFixed(5)}, stopDist=${stopDist.toFixed(5)})`;
+      const chaseDistance = isLong ? working.entry - spot : spot - working.entry;
+      if (chaseDistance > tol) {
+        const msg = `entry_wrong_side: chase-side limit entry=${working.entry} beyond tolerance vs spot=${spot} (chase=${chaseDistance.toFixed(5)}, tol=${tol.toFixed(5)}=0.2×stopDist, stopDist=${stopDist.toFixed(5)})`;
         return {
           ok: false,
           reason: "entry_wrong_side",
@@ -794,6 +797,7 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
             stopLoss: working.stopLoss,
             tolerance: tol,
             stopDistance: stopDist,
+            chaseDistance,
             isLong,
           },
         };

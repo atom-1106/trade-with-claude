@@ -210,6 +210,11 @@ export interface InitialBundle {
     keySwingHighs: number[];
     /** Top HTF swing-low price levels (4h major swings, nearest-to-price first). */
     keySwingLows: number[];
+    /** 2026-05-31: HTF range position (premium/equilibrium/discount) mirrored from
+     *  `marketContext.range` so the LLM sees range bias alongside the trend bias.
+     *  Forensic motivation: BTC/USD S557 lost long in premium because rangePosition
+     *  wasn't surfaced at the htfBias layer the agent reads first. */
+    rangePosition: "premium" | "equilibrium" | "discount" | null;
   };
   /** Stratified candle slices: HTF (1d/4h), MTF (1h/30m), LTF (15m/5m/1m). */
   layers: BundleTimeframeSlice[];
@@ -405,6 +410,7 @@ export function buildInitialBundle(input: BuildBundleInput): InitialBundle {
           bias4h: input.htfContext.bias4h,
           bias1h: input.htfContext.bias1h,
           ...computeKeySwingLevels(input.htfContext, input.candlesByTf),
+          rangePosition: input.marketContext?.range?.position ?? null,
         }
       : undefined,
     layers,

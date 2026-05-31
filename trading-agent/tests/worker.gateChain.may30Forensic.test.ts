@@ -109,12 +109,18 @@ describe("forensic-may30: I1 striking-distance guard on R4 deepen", () => {
 });
 
 describe("forensic-may30: I3 entry_wrong_side", () => {
-  it("rejects fade-rationale long when entry is on chase side of spot", () => {
-    // long, stop=1.1000, entry=1.1050 (50 pips above stop) → stopDist=0.005, tol=0.0005
-    // spot=1.1040 → entry-spot=0.001 > 0.0005 → wrong side
+  // I3 was refactored 2026-05-31 from a fade-keyword filter to a
+  // rationale-agnostic geometric chase-side cap (0.2 × stopDistance).
+  // The keyword form missed S555 ("Entry on reclaim") and S560 ("FVG
+  // rejection"); the geometric form catches them and any future
+  // counter-momentum verb without the regex going stale.
+  it("rejects ANY chase-side limit beyond 0.2*stopDistance regardless of rationale", () => {
+    // long, stop=1.1000, entry=1.1052 (52 pips above stop) → stopDist=0.0052, tol=0.00104
+    // spot=1.1040 → entry-spot=0.0012 > 0.00104 → wrong side
     const r = runGateChain(
       baseArmed({
-        rationale: "Fade of premium zone — anticipating rejection.",
+        rationale: "Continuation breakout above HTF resistance.", // momentum, not fade
+        entry: 1.1052,
         riskRewardR: 4,
       }),
       baseCtx({ spot: 1.1040 }),
@@ -126,15 +132,34 @@ describe("forensic-may30: I3 entry_wrong_side", () => {
     }
   });
 
-  it("does NOT fire on momentum/breakout rationale", () => {
+  it("rejects fade-rationale chase entry (keyword-era regression case)", () => {
     const r = runGateChain(
       baseArmed({
-        rationale: "Continuation breakout above HTF resistance.",
+        rationale: "Fade of premium zone — anticipating rejection.",
+        entry: 1.1055, // chase=0.0015 > tol=0.001 (0.2*0.005)
         riskRewardR: 4,
       }),
       baseCtx({ spot: 1.1040 }),
     );
-    // Either accepts or rejects with a different reason — but NOT entry_wrong_side.
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toBe("entry_wrong_side");
+  });
+
+  it("does NOT fire when chase is inside 0.2*stopDistance tolerance", () => {
+    // entry=1.1050, stop=1.1000 (R=0.005, tol=0.001), spot=1.1041 → chase=0.0009 ≤ 0.001
+    const r = runGateChain(
+      baseArmed({ rationale: "Reclaim of lp_5.", riskRewardR: 4 }),
+      baseCtx({ spot: 1.1041 }),
+    );
+    if (!r.ok) expect(r.reason).not.toBe("entry_wrong_side");
+  });
+
+  it("does NOT fire on pullback-side entries (entry below spot for long)", () => {
+    // entry=1.1050, spot=1.1080 (above entry → pullback for long), no chase distance
+    const r = runGateChain(
+      baseArmed({ rationale: "Reclaim of demand.", riskRewardR: 4 }),
+      baseCtx({ spot: 1.1080 }),
+    );
     if (!r.ok) expect(r.reason).not.toBe("entry_wrong_side");
   });
 });

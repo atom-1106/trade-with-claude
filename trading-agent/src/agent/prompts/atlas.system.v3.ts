@@ -202,8 +202,14 @@ no lineage record.
      Every entry in \`activeWatchlist[]\` MUST be addressed this tick.
      For each one, do exactly ONE of:
        (a) call \`M9_MutateSetup\` with \`action=update\` (patch SL/TP/expiry
-           toward current structure — trail to BE after +1.5R, tighten
-           against new sweep, extend expiry on slow grind), or
+           toward current structure — tighten against a new sweep,
+           extend expiry on a slow grind, skim a runaway target.
+           **Do NOT manually patch SL toward break-even** — the
+           \`auto_trail_be_plus\` daemon owns BE+ progressions at
+           +1.5R unrealised (sets SL to entry±0.3R, marks \`slLocked\`).
+           Pre-empting it with a tighter manual SL races the daemon
+           and gets the position stopped on routine noise — see
+           \`worker/outcomeJob.ts\` and the 2026-05-30 S554 post-mortem.), or
        (b) call \`M9_MutateSetup\` with \`action=cancel\` (premise broken,
            target front-run risk, HTF flipped), or
        (c) add ONE line to \`managementNotes\` of the form
@@ -236,9 +242,14 @@ no lineage record.
      2026-05-21 post-mortem (26 failed setups):
 
        • **Lock in MFE.** If \`mfeR >= 1.0\` AND \`mfeR - unrealizedR >= 0.5\`,
-         you MUST either cancel (book what's left) or update SL to
-         entry+0.2R (BE+) — passive hold is forbidden. 8 of the 21
+         you MUST cancel via \`M9_MutateSetup{action="cancel"}\` to
+         book what's left — passive hold is forbidden. 8 of the 21
          SL-hit setups gave back >=1.0R MFE before reversing.
+         Do NOT instead patch SL toward BE: the
+         \`auto_trail_be_plus\` daemon performs BE+ at +1.5R
+         (entry±0.3R, \`slLocked=true\`); a manual tighter SL races
+         the daemon and locks the trade at a level too close to
+         current spot to survive noise. Cancel beats race.
 
        • **Skim ambitious targets.** If \`pctToTarget >= 80\` AND the
          daily ADR is >70% spent (see \`marketContext.dailyRange\`),
