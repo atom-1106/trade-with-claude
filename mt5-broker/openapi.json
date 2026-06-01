@@ -1,0 +1,2215 @@
+{
+  "components": {
+    "schemas": {
+      "AccountInfo": {
+        "description": "Snapshot of the connected MT5 account.",
+        "properties": {
+          "balance": {
+            "title": "Balance",
+            "type": "number"
+          },
+          "currency": {
+            "description": "Account base currency, e.g. `USD`.",
+            "title": "Currency",
+            "type": "string"
+          },
+          "equity": {
+            "description": "Balance + unrealised PnL on open positions.",
+            "title": "Equity",
+            "type": "number"
+          },
+          "leverage": {
+            "title": "Leverage",
+            "type": "integer"
+          },
+          "login": {
+            "title": "Login",
+            "type": "integer"
+          },
+          "margin": {
+            "description": "Currently locked margin (used by open positions).",
+            "title": "Margin",
+            "type": "number"
+          },
+          "margin_free": {
+            "description": "Equity - margin. Cap on new position margin.",
+            "title": "Margin Free",
+            "type": "number"
+          },
+          "server": {
+            "title": "Server",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login",
+          "server",
+          "currency",
+          "balance",
+          "equity",
+          "margin",
+          "margin_free",
+          "leverage"
+        ],
+        "title": "AccountInfo",
+        "type": "object"
+      },
+      "BrokerError": {
+        "description": "Canonical error returned inside `Envelope.error` when `ok=false`.\n\n`mt5_retcode` is the raw MetaTrader5 retcode (integer 10004\u202610034 family\nfor trade requests). `mt5_comment` is the broker-server-supplied text.",
+        "properties": {
+          "code": {
+            "description": "Canonical error code. REQUOTE/TIMEOUT are retryable; INVALID_STOPS/INSUFFICIENT_MARGIN/IDEMPOTENT_HIT are terminal; ORDER_NOT_FOUND/POSITION_NOT_FOUND mean the entity vanished.",
+            "enum": [
+              "MT5_NOT_CONNECTED",
+              "SYMBOL_NOT_FOUND",
+              "SYMBOL_NOT_VISIBLE",
+              "INSUFFICIENT_MARGIN",
+              "INVALID_STOPS",
+              "INVALID_VOLUME",
+              "MARKET_CLOSED",
+              "REQUOTE",
+              "TIMEOUT",
+              "IDEMPOTENT_HIT",
+              "ORDER_NOT_FOUND",
+              "POSITION_NOT_FOUND",
+              "REJECTED",
+              "INTERNAL"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "description": "Human-readable error message.",
+            "title": "Message",
+            "type": "string"
+          },
+          "mt5_comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original MT5 comment text from the broker server.",
+            "title": "Mt5 Comment"
+          },
+          "mt5_retcode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original MT5 trade retcode (10004-10034) when available.",
+            "title": "Mt5 Retcode"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "BrokerError",
+        "type": "object"
+      },
+      "CancelOrderRequest": {
+        "description": "Body for `POST /order/cancel`.",
+        "properties": {
+          "ticket": {
+            "description": "Pending order ticket to cancel.",
+            "title": "Ticket",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "title": "CancelOrderRequest",
+        "type": "object"
+      },
+      "Candle": {
+        "description": "One OHLC bar for a symbol/timeframe.",
+        "properties": {
+          "close": {
+            "title": "Close",
+            "type": "number"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "open": {
+            "title": "Open",
+            "type": "number"
+          },
+          "real_volume": {
+            "description": "Real traded volume; typically 0 on FX.",
+            "title": "Real Volume",
+            "type": "integer"
+          },
+          "spread": {
+            "description": "Spread (in points) at the bar close.",
+            "title": "Spread",
+            "type": "integer"
+          },
+          "tick_volume": {
+            "description": "Number of ticks during the bar.",
+            "title": "Tick Volume",
+            "type": "integer"
+          },
+          "time": {
+            "description": "ISO-8601 UTC bar-open time.",
+            "title": "Time",
+            "type": "string"
+          },
+          "time_msc": {
+            "description": "Bar-open epoch milliseconds.",
+            "title": "Time Msc",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "time",
+          "time_msc",
+          "open",
+          "high",
+          "low",
+          "close",
+          "tick_volume",
+          "spread",
+          "real_volume"
+        ],
+        "title": "Candle",
+        "type": "object"
+      },
+      "CandlesEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CandlesResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "CandlesEnvelope",
+        "type": "object"
+      },
+      "CandlesResponse": {
+        "description": "Body of `GET /symbol/{symbol}/candles`.",
+        "properties": {
+          "candles": {
+            "description": "Bars sorted by time ascending.",
+            "items": {
+              "$ref": "#/components/schemas/Candle"
+            },
+            "title": "Candles",
+            "type": "array"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "timeframe": {
+            "description": "Requested timeframe, e.g. `M1`, `H1`, `D1`.",
+            "title": "Timeframe",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "timeframe",
+          "candles"
+        ],
+        "title": "CandlesResponse",
+        "type": "object"
+      },
+      "ClosePositionRequest": {
+        "description": "Body for `POST /position/close`. Closes the position at market.\n\nTo partially close, set `volume` to less than the position's current\nvolume (must respect `lot_step`).",
+        "properties": {
+          "deviation_points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Max slippage in points. Default 20.",
+            "title": "Deviation Points"
+          },
+          "ticket": {
+            "description": "Open position ticket.",
+            "title": "Ticket",
+            "type": "integer"
+          },
+          "volume": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None = close full position. Else partial close at this lot size.",
+            "title": "Volume"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "title": "ClosePositionRequest",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "HealthEnvelope",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "description": "Returned by `GET /health`.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Account snapshot when connected."
+          },
+          "mt5_connected": {
+            "description": "True iff the MetaTrader5 terminal is reachable.",
+            "title": "Mt5 Connected",
+            "type": "boolean"
+          },
+          "ok": {
+            "description": "Always true; presence proves the sidecar process is alive.",
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "terminal_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MT5 terminal build, e.g. `5.0.45`.",
+            "title": "Terminal Version"
+          }
+        },
+        "required": [
+          "ok",
+          "mt5_connected"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "ModifyOrderRequest": {
+        "description": "Body for `POST /order/modify`. Only modifies pending orders.\n\nFields left as None preserve the current value on the broker side.",
+        "properties": {
+          "entry_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Price"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ISO-8601. Setting it converts a GTC order to time-limited.",
+            "title": "Expires At"
+          },
+          "stop_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Loss"
+          },
+          "take_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Take Profit"
+          },
+          "ticket": {
+            "description": "Pending order ticket returned by `POST /order/place` as `data.order`.",
+            "title": "Ticket",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "title": "ModifyOrderRequest",
+        "type": "object"
+      },
+      "ModifyPositionRequest": {
+        "description": "Body for `POST /position/modify`. Only SL/TP can change post-fill.\n\nFields left as None preserve the current value.",
+        "properties": {
+          "stop_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Loss"
+          },
+          "take_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Take Profit"
+          },
+          "ticket": {
+            "description": "Open position ticket.",
+            "title": "Ticket",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "title": "ModifyPositionRequest",
+        "type": "object"
+      },
+      "OrderEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OrderEnvelope",
+        "type": "object"
+      },
+      "OrderInfo": {
+        "description": "Pending or historical order \u2014 returned by `GET /order/{ticket}` and\n`GET /orders?magic=N`.",
+        "properties": {
+          "client_order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parsed from `comment` (suffix after `atlas:`).",
+            "title": "Client Order Id"
+          },
+          "comment": {
+            "description": "Raw MT5 comment, e.g. `atlas:setup-abc-123`.",
+            "title": "Comment",
+            "type": "string"
+          },
+          "entry_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Price"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "fill_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Populated only when `state=filled`.",
+            "title": "Fill Price"
+          },
+          "fill_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill Time"
+          },
+          "lots": {
+            "title": "Lots",
+            "type": "number"
+          },
+          "magic": {
+            "title": "Magic",
+            "type": "integer"
+          },
+          "setup_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setup Time"
+          },
+          "side": {
+            "enum": [
+              "buy_limit",
+              "sell_limit",
+              "buy_stop",
+              "sell_stop",
+              "buy_market",
+              "sell_market"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "state": {
+            "description": "`pending` for live; `filled`/`cancelled`/`expired`/`rejected` for history.",
+            "enum": [
+              "pending",
+              "filled",
+              "cancelled",
+              "expired",
+              "rejected"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "stop_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Loss"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "take_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Take Profit"
+          },
+          "ticket": {
+            "title": "Ticket",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticket",
+          "symbol",
+          "side",
+          "state",
+          "lots",
+          "magic",
+          "comment"
+        ],
+        "title": "OrderInfo",
+        "type": "object"
+      },
+      "OrderListData": {
+        "properties": {
+          "orders": {
+            "items": {
+              "$ref": "#/components/schemas/OrderInfo"
+            },
+            "title": "Orders",
+            "type": "array"
+          }
+        },
+        "required": [
+          "orders"
+        ],
+        "title": "OrderListData",
+        "type": "object"
+      },
+      "OrderListEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderListData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "OrderListEnvelope",
+        "type": "object"
+      },
+      "PlaceOrderRequest": {
+        "description": "Body for `POST /order/place`.\n\nIdempotent: a second call with the same `(magic, client_order_id)` returns\n`IDEMPOTENT_HIT`. For market orders (`*_market`), `entry_price` is ignored\nand the current bid/ask is used.",
+        "properties": {
+          "client_order_id": {
+            "description": "Caller-supplied idempotency token. Stored as MT5 comment `atlas:<client_order_id>`. Replays of the same id return `IDEMPOTENT_HIT` with `existing_ticket`.",
+            "title": "Client Order Id",
+            "type": "string"
+          },
+          "deviation_points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Max slippage in points (market orders only). Default 20.",
+            "title": "Deviation Points"
+          },
+          "entry_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for `*_limit`/`*_stop`. Ignored (and may be None) for market orders.",
+            "title": "Entry Price"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ISO-8601 expiry for pending orders. None = good-till-cancelled.",
+            "title": "Expires At"
+          },
+          "lots": {
+            "description": "Order volume in lots. Must already be rounded to `lot_step` (do this client-side).",
+            "exclusiveMinimum": 0.0,
+            "title": "Lots",
+            "type": "number"
+          },
+          "magic": {
+            "description": "Magic number stamped on the order. Use the env-specific value (420691/420692/420693).",
+            "title": "Magic",
+            "type": "integer"
+          },
+          "side": {
+            "description": "Order direction + type. `*_limit`/`*_stop` are pending; `*_market` fills immediately.",
+            "enum": [
+              "buy_limit",
+              "sell_limit",
+              "buy_stop",
+              "sell_stop",
+              "buy_market",
+              "sell_market"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "stop_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absolute SL price. Must respect `stops_level_points`.",
+            "title": "Stop Loss"
+          },
+          "symbol": {
+            "description": "Broker symbol to trade, e.g. `EURUSD`.",
+            "title": "Symbol",
+            "type": "string"
+          },
+          "take_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absolute TP price. Must respect `stops_level_points`.",
+            "title": "Take Profit"
+          }
+        },
+        "required": [
+          "symbol",
+          "side",
+          "lots",
+          "magic",
+          "client_order_id"
+        ],
+        "title": "PlaceOrderRequest",
+        "type": "object"
+      },
+      "PositionEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PositionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PositionEnvelope",
+        "type": "object"
+      },
+      "PositionInfo": {
+        "description": "Open position \u2014 returned by `GET /position/{ticket}` and\n`GET /positions?magic=N`.",
+        "properties": {
+          "client_order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Order Id"
+          },
+          "comment": {
+            "title": "Comment",
+            "type": "string"
+          },
+          "current_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest bid (long) / ask (short).",
+            "title": "Current Price"
+          },
+          "entry_price": {
+            "description": "Actual fill price (not the original pending entry).",
+            "title": "Entry Price",
+            "type": "number"
+          },
+          "lots": {
+            "title": "Lots",
+            "type": "number"
+          },
+          "magic": {
+            "title": "Magic",
+            "type": "integer"
+          },
+          "open_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Time"
+          },
+          "profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unrealised PnL in account currency.",
+            "title": "Profit"
+          },
+          "side": {
+            "enum": [
+              "buy",
+              "sell"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "stop_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Loss"
+          },
+          "swap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Accumulated overnight financing.",
+            "title": "Swap"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "take_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Take Profit"
+          },
+          "ticket": {
+            "title": "Ticket",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticket",
+          "symbol",
+          "side",
+          "state",
+          "lots",
+          "entry_price",
+          "magic",
+          "comment"
+        ],
+        "title": "PositionInfo",
+        "type": "object"
+      },
+      "PositionListData": {
+        "properties": {
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/PositionInfo"
+            },
+            "title": "Positions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "positions"
+        ],
+        "title": "PositionListData",
+        "type": "object"
+      },
+      "PositionListEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PositionListData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PositionListEnvelope",
+        "type": "object"
+      },
+      "SendEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SendResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "SendEnvelope",
+        "type": "object"
+      },
+      "SendResult": {
+        "description": "Returned in `data` for every place/modify/cancel/close operation.\n\nMirrors the MetaTrader5 `OrderSendResult` struct.",
+        "properties": {
+          "comment": {
+            "title": "Comment",
+            "type": "string"
+          },
+          "deal": {
+            "description": "Deal ticket created (market orders).",
+            "title": "Deal",
+            "type": "integer"
+          },
+          "order": {
+            "description": "Order ticket created (pending orders).",
+            "title": "Order",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Position ticket affected (close/modify position).",
+            "title": "Position",
+            "type": "integer"
+          },
+          "price": {
+            "title": "Price",
+            "type": "number"
+          },
+          "retcode": {
+            "description": "MT5 retcode. Successful: 10008/10009/10010.",
+            "title": "Retcode",
+            "type": "integer"
+          },
+          "volume": {
+            "title": "Volume",
+            "type": "number"
+          }
+        },
+        "required": [
+          "retcode",
+          "deal",
+          "order",
+          "position",
+          "volume",
+          "price",
+          "comment"
+        ],
+        "title": "SendResult",
+        "type": "object"
+      },
+      "SymbolEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SymbolSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "SymbolEnvelope",
+        "type": "object"
+      },
+      "SymbolSpec": {
+        "description": "Static + semi-static metadata about a tradable symbol.\n\nReturned by `GET /symbol/{symbol}`. Required input for client-side\nposition sizing.",
+        "properties": {
+          "contract_size": {
+            "description": "Units per 1.0 lot. e.g. 100,000 for FX majors.",
+            "title": "Contract Size",
+            "type": "number"
+          },
+          "digits": {
+            "description": "Number of decimals in the price quote.",
+            "title": "Digits",
+            "type": "integer"
+          },
+          "freeze_level_points": {
+            "description": "Minimum distance for modifying a price near market.",
+            "title": "Freeze Level Points",
+            "type": "integer"
+          },
+          "lot_step": {
+            "description": "Volume rounding step (e.g. 0.01).",
+            "title": "Lot Step",
+            "type": "number"
+          },
+          "max_lot": {
+            "description": "Maximum order volume in lots.",
+            "title": "Max Lot",
+            "type": "number"
+          },
+          "min_lot": {
+            "description": "Minimum order volume in lots.",
+            "title": "Min Lot",
+            "type": "number"
+          },
+          "point": {
+            "description": "Smallest price increment (`10^-digits`).",
+            "title": "Point",
+            "type": "number"
+          },
+          "stops_level_points": {
+            "description": "**Minimum SL/TP distance** from market/entry, in points (1 point = `tick_size`). Orders with closer stops are rejected with INVALID_STOPS.",
+            "title": "Stops Level Points",
+            "type": "integer"
+          },
+          "symbol": {
+            "description": "Broker symbol identifier, e.g. `EURUSD`.",
+            "title": "Symbol",
+            "type": "string"
+          },
+          "tick_size": {
+            "description": "Smallest price change in quote-currency units. For most FX = `point`.",
+            "title": "Tick Size",
+            "type": "number"
+          },
+          "tick_value": {
+            "description": "Profit (in **account currency**) per **1.0 lot** per **1 tick** of favourable price movement. Multiply by ticks\u00d7lots to estimate PnL.",
+            "title": "Tick Value",
+            "type": "number"
+          },
+          "trade_mode": {
+            "description": "MT5 enum: 0 disabled, 1 long-only, 2 short-only, 3 close-only, 4 full.",
+            "title": "Trade Mode",
+            "type": "integer"
+          },
+          "volume_max": {
+            "description": "Alias of max_lot.",
+            "title": "Volume Max",
+            "type": "number"
+          },
+          "volume_min": {
+            "description": "Alias of min_lot (kept for parity with MT5 schema).",
+            "title": "Volume Min",
+            "type": "number"
+          }
+        },
+        "required": [
+          "symbol",
+          "digits",
+          "point",
+          "tick_size",
+          "tick_value",
+          "contract_size",
+          "min_lot",
+          "max_lot",
+          "lot_step",
+          "stops_level_points",
+          "freeze_level_points",
+          "trade_mode",
+          "volume_min",
+          "volume_max"
+        ],
+        "title": "SymbolSpec",
+        "type": "object"
+      },
+      "SymbolTick": {
+        "description": "Live last-known tick for a symbol.\n\nReturned by `GET /symbol/{symbol}/tick`. The values come from the broker's\nlast quote update; the sidecar does NOT subscribe to a streaming feed.",
+        "properties": {
+          "ask": {
+            "description": "Best ask (price you can BUY at).",
+            "title": "Ask",
+            "type": "number"
+          },
+          "bid": {
+            "description": "Best bid (price you can SELL at).",
+            "title": "Bid",
+            "type": "number"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last traded price. Often 0 / null on FX (CFD/futures populate this).",
+            "title": "Last"
+          },
+          "spread_points": {
+            "description": "Ask - bid expressed in points (1 point = `tick_size`).",
+            "title": "Spread Points",
+            "type": "integer"
+          },
+          "symbol": {
+            "description": "Broker symbol identifier, e.g. `EURUSD`.",
+            "title": "Symbol",
+            "type": "string"
+          },
+          "time": {
+            "description": "ISO-8601 UTC timestamp of the last tick update.",
+            "title": "Time",
+            "type": "string"
+          },
+          "time_msc": {
+            "description": "Tick timestamp in epoch milliseconds.",
+            "title": "Time Msc",
+            "type": "integer"
+          },
+          "volume": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tick volume (counts of price updates, not lots traded).",
+            "title": "Volume"
+          }
+        },
+        "required": [
+          "symbol",
+          "bid",
+          "ask",
+          "spread_points",
+          "time",
+          "time_msc"
+        ],
+        "title": "SymbolTick",
+        "type": "object"
+      },
+      "SymbolTickEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SymbolTick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "SymbolTickEnvelope",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "contact": {
+      "name": "Atlas trading-agent",
+      "url": "https://example.invalid/atlas"
+    },
+    "description": "\n# MT5 Broker Sidecar \u2014 REST API\n\nA self-contained FastAPI service that wraps the official **MetaTrader5** Python\npackage and exposes JSON HTTP endpoints. The Atlas trading-agent talks to this\nservice over HTTP; the agent itself never imports the MetaTrader5 library.\n\n## Why this exists\n\n- The `MetaTrader5` Python package is **Windows-only** and **singleton** (one\n  active connection per process). Hosting it in a dedicated sidecar keeps the\n  Node trading-agent platform-portable and isolates the MT5 terminal lifecycle\n  from agent restarts.\n- Single source of truth for retcode \u2192 canonical-error mapping, stops-level\n  validation, idempotency, and order-comment formatting.\n\n## How requests/responses are shaped\n\n**Every response uses a common envelope:**\n\n```json\n{ \"ok\": true,  \"data\": <payload> }\n{ \"ok\": false, \"error\": { \"code\": \"INVALID_STOPS\", \"message\": \"...\", \"mt5_retcode\": 10016 } }\n```\n\nWhen `ok=true`, `data` holds the route-specific payload. When `ok=false`,\n`error.code` is one of the canonical codes (see the `BrokerError` schema).\nHTTP status is `200` for both success and broker-side rejection \u2014 caller\ninspects `ok` to branch. **HTTP `422`** means the request body failed\npydantic validation (caller bug, not a broker error).\n\n## Idempotency\n\nEvery `POST /order/place` call requires a `client_order_id`. The sidecar\nstores it as the MT5 order *comment* prefixed with `atlas:` (e.g.\n`atlas:setup-abc-123`). Before placing, the sidecar searches both pending\norders and open positions filtered by `magic` for an existing entry with the\nsame comment. If found \u2192 `ok=false`, `error.code = \"IDEMPOTENT_HIT\"`,\nincludes `existing_ticket` + `existing_kind`. The caller treats this as\nno-op success.\n\n## Magic numbers (registry)\n\nTo prevent reconciliation crossing environments, each deployment uses a\ndistinct `magic` value:\n\n| magic    | environment       |\n|----------|-------------------|\n| `420691` | prod              |\n| `420692` | demo              |\n| `420693` | integration-test  |\n\n## Workflow at a glance\n\n1. `GET /health` \u2014 confirm `mt5_connected: true`.\n2. `GET /symbol/{symbol}` \u2014 read tick size, lot step, stops level.\n3. Compute lots client-side (see `sizeOrder()` in TS client).\n4. `POST /order/place` \u2014 pending or market order (idempotent by\n   `client_order_id` + `magic`).\n5. `POST /order/modify` \u2014 change pending price/SL/TP/expiry.\n6. `POST /position/modify` \u2014 change open position SL/TP.\n7. `POST /position/close` \u2014 full or partial close.\n8. `POST /order/cancel` \u2014 cancel pending.\n9. `GET /order/{ticket}` / `GET /position/{ticket}` \u2014 query state.\n10. `GET /orders?magic=N` / `GET /positions?magic=N` \u2014 reconcile by magic.\n\n## Status\n\nStandalone: this sprint ships the wrapper only \u2014 the trading-agent does not\nyet route real orders through it. Future integration:\n[`docs/mt5-integration-design.md`](https://example.invalid/mt5-integration-design.md).\n",
+    "license": {
+      "name": "Internal"
+    },
+    "title": "MT5 Broker Sidecar",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/health": {
+      "get": {
+        "description": "Returns process liveness, MT5 connection status, account snapshot, and terminal version. **Hit this first** before any other call \u2014 every other endpoint assumes `mt5_connected: true`.\n\n**Reading the response:**\n- `data.ok` \u2014 sidecar process is alive (always true here).\n- `data.mt5_connected` \u2014 terminal is reachable.\n- `data.account` \u2014 populated only when connected.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "data": {
+                    "account": {
+                      "balance": 10000.0,
+                      "currency": "USD",
+                      "equity": 10000.0,
+                      "leverage": 100,
+                      "login": 12345,
+                      "margin": 0.0,
+                      "margin_free": 10000.0,
+                      "server": "Demo-Server"
+                    },
+                    "mt5_connected": true,
+                    "ok": true,
+                    "terminal_version": "5.0.45"
+                  },
+                  "ok": true
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/HealthEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Liveness + connection status",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/order/cancel": {
+      "post": {
+        "description": "Removes a pending order from the broker. The order ticket is preserved in MT5 history (queryable via `GET /order/{ticket}` afterwards).",
+        "operationId": "order_cancel_order_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel a pending order",
+        "tags": [
+          "order"
+        ]
+      }
+    },
+    "/order/modify": {
+      "post": {
+        "description": "Updates one or more fields on a **pending** order. Fields left as `null` keep their current value.\n\nReturns `ORDER_NOT_FOUND` if the ticket is no longer pending (e.g. filled or cancelled out-of-band). Caller should follow up with `GET /order/{ticket}` to resolve.",
+        "operationId": "order_modify_order_modify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModifyOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Modify a pending order's price/SL/TP/expiry",
+        "tags": [
+          "order"
+        ]
+      }
+    },
+    "/order/place": {
+      "post": {
+        "description": "Places either a pending order (`buy_limit`/`sell_limit`/`buy_stop`/`sell_stop`) or a market order (`buy_market`/`sell_market`).\n\n**Idempotency contract**\n\nBefore submitting, the sidecar searches both pending orders and open positions filtered by `magic` for an existing entry whose comment is `atlas:<client_order_id>`. If found \u2192 returns `IDEMPOTENT_HIT` with `existing_ticket` + `existing_kind` (`order` or `position`). The caller treats this as no-op success.\n\n**Pending vs market**\n\n- Pending requires `entry_price`. Order is good-till-cancelled unless `expires_at` is set.\n- Market ignores `entry_price`; sidecar reads current bid/ask and uses `deviation_points` as max slippage (default 20).\n\n**Common rejections**\n\n- `INVALID_STOPS` \u2014 SL/TP closer than `stops_level_points`.\n- `INSUFFICIENT_MARGIN` \u2014 not enough free margin for `lots`.\n- `MARKET_CLOSED` \u2014 symbol not currently tradable.\n- `REQUOTE` \u2014 price moved during execution; safe to retry.",
+        "operationId": "order_place_order_place_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "client_order_id": "setup-abc-123",
+                "entry_price": 1.09,
+                "lots": 0.1,
+                "magic": 420692,
+                "side": "buy_limit",
+                "stop_loss": 1.085,
+                "symbol": "EURUSD",
+                "take_profit": 1.1
+              },
+              "schema": {
+                "$ref": "#/components/schemas/PlaceOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotent_hit": {
+                    "summary": "Same client_order_id already placed",
+                    "value": {
+                      "error": {
+                        "code": "IDEMPOTENT_HIT",
+                        "existing_kind": "order",
+                        "existing_ticket": 555000111,
+                        "message": "existing order ticket=555000111 matches client_order_id"
+                      },
+                      "ok": false
+                    }
+                  },
+                  "invalid_stops": {
+                    "summary": "SL too close to entry",
+                    "value": {
+                      "error": {
+                        "code": "INVALID_STOPS",
+                        "message": "MT5 retcode 10016",
+                        "mt5_comment": "Invalid stops",
+                        "mt5_retcode": 10016
+                      },
+                      "ok": false
+                    }
+                  },
+                  "not_connected": {
+                    "summary": "Terminal offline",
+                    "value": {
+                      "error": {
+                        "code": "MT5_NOT_CONNECTED",
+                        "message": "MT5 terminal not connected"
+                      },
+                      "ok": false
+                    }
+                  },
+                  "success": {
+                    "summary": "Placed",
+                    "value": {
+                      "data": {
+                        "comment": "Done",
+                        "deal": 0,
+                        "order": 555000111,
+                        "position": 0,
+                        "price": 1.09,
+                        "retcode": 10009,
+                        "volume": 0.1
+                      },
+                      "ok": true
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SendEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Place a pending or market order (idempotent)",
+        "tags": [
+          "order"
+        ]
+      }
+    },
+    "/order/{ticket}": {
+      "get": {
+        "description": "Returns the order's current state. Live pending orders return `state=pending`; finalised orders return `filled`/`cancelled`/`expired`/`rejected` from MT5 history.",
+        "operationId": "order_get_order__ticket__get",
+        "parameters": [
+          {
+            "description": "MT5 order ticket.",
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "description": "MT5 order ticket.",
+              "examples": [
+                555000111
+              ],
+              "title": "Ticket",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read pending or historical order by ticket",
+        "tags": [
+          "order"
+        ]
+      }
+    },
+    "/orders": {
+      "get": {
+        "description": "Returns all currently-pending orders whose `magic` matches. Used by the trading-agent's reconciliation cron to detect drift between DB state and broker state.",
+        "operationId": "orders_list_orders_get",
+        "parameters": [
+          {
+            "description": "Magic number to filter by.",
+            "in": "query",
+            "name": "magic",
+            "required": true,
+            "schema": {
+              "description": "Magic number to filter by.",
+              "examples": [
+                420692
+              ],
+              "title": "Magic",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderListEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List pending orders by magic",
+        "tags": [
+          "reconciliation"
+        ]
+      }
+    },
+    "/position/close": {
+      "post": {
+        "description": "Closes the position at the current bid (long) or ask (short).\n\n**Partial close**: pass `volume` < current position volume (must respect `lot_step`). The remaining volume stays open as a separate MT5 position with a fresh ticket \u2014 the original ticket is closed.",
+        "operationId": "position_close_position_close_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClosePositionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Close a position (full or partial) at market",
+        "tags": [
+          "position"
+        ]
+      }
+    },
+    "/position/modify": {
+      "post": {
+        "description": "Updates SL/TP on an already-filled position. Entry price and volume are immutable post-fill \u2014 change those by closing + re-opening.\n\nSetting `stop_loss = 0` or `take_profit = 0` removes that level. To leave a level unchanged, omit the field (send `null`).",
+        "operationId": "position_modify_position_modify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModifyPositionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Modify SL/TP on an open position",
+        "tags": [
+          "position"
+        ]
+      }
+    },
+    "/position/{ticket}": {
+      "get": {
+        "description": "Returns position details + current PnL. Closed positions return `POSITION_NOT_FOUND` \u2014 they live in MT5's deal history (not yet exposed by this sidecar; track closures via `GET /order/{ticket}` of the closing deal or via the trading-agent's reconciliation cron).",
+        "operationId": "position_get_position__ticket__get",
+        "parameters": [
+          {
+            "description": "MT5 position ticket.",
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "description": "MT5 position ticket.",
+              "examples": [
+                7770001
+              ],
+              "title": "Ticket",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read an open position by ticket",
+        "tags": [
+          "position"
+        ]
+      }
+    },
+    "/positions": {
+      "get": {
+        "description": "Returns all currently-open positions whose `magic` matches. See `/orders` for the reconciliation pattern.",
+        "operationId": "positions_list_positions_get",
+        "parameters": [
+          {
+            "description": "Magic number to filter by.",
+            "in": "query",
+            "name": "magic",
+            "required": true,
+            "schema": {
+              "description": "Magic number to filter by.",
+              "examples": [
+                420692
+              ],
+              "title": "Magic",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionListEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List open positions by magic",
+        "tags": [
+          "reconciliation"
+        ]
+      }
+    },
+    "/symbol/{symbol}": {
+      "get": {
+        "description": "Returns static / semi-static metadata for a tradable symbol. Use the result to compute order lots client-side and to validate that proposed SL/TP respect `stops_level_points`.\n\nIf the symbol is not in Market Watch, the sidecar attempts to add it; if that fails it returns `SYMBOL_NOT_VISIBLE`.",
+        "operationId": "symbol_symbol__symbol__get",
+        "parameters": [
+          {
+            "description": "Broker symbol e.g. `EURUSD`.",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "Broker symbol e.g. `EURUSD`.",
+              "examples": [
+                "EURUSD"
+              ],
+              "title": "Symbol",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "not_found": {
+                    "summary": "Unknown symbol",
+                    "value": {
+                      "error": {
+                        "code": "SYMBOL_NOT_FOUND",
+                        "message": "symbol 'ZZZZZ' not found"
+                      },
+                      "ok": false
+                    }
+                  },
+                  "ok": {
+                    "summary": "Found",
+                    "value": {
+                      "data": {
+                        "contract_size": 100000.0,
+                        "digits": 5,
+                        "freeze_level_points": 0,
+                        "lot_step": 0.01,
+                        "max_lot": 100.0,
+                        "min_lot": 0.01,
+                        "point": 1e-05,
+                        "stops_level_points": 10,
+                        "symbol": "EURUSD",
+                        "tick_size": 1e-05,
+                        "tick_value": 1.0,
+                        "trade_mode": 4,
+                        "volume_max": 100.0,
+                        "volume_min": 0.01
+                      },
+                      "ok": true
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SymbolEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Symbol metadata (tick size, lot step, stops level)",
+        "tags": [
+          "symbol"
+        ]
+      }
+    },
+    "/symbol/{symbol}/candles": {
+      "get": {
+        "description": "Returns up to `count` (1..5000) historical candles for `symbol` at `timeframe`, ending at `end_time` (UTC ISO-8601; default = now). The result is sorted ascending by bar-open time.\n\nValid `timeframe` values: `M1, M2, M3, M4, M5, M6, M10, M12, M15, M20, M30, H1, H2, H3, H4, H6, H8, H12, D1, W1, MN1`.\n\nVolumes: `tick_volume` is always populated; `real_volume` is broker-dependent (often 0 on FX). The bar `close` for the most recent bar is the latest mid price; older bars are settled.",
+        "operationId": "symbol_candles_symbol__symbol__candles_get",
+        "parameters": [
+          {
+            "description": "Broker symbol e.g. `EURUSD`.",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "Broker symbol e.g. `EURUSD`.",
+              "examples": [
+                "EURUSD"
+              ],
+              "title": "Symbol",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Bar interval (M1..MN1).",
+            "in": "query",
+            "name": "timeframe",
+            "required": false,
+            "schema": {
+              "default": "M5",
+              "description": "Bar interval (M1..MN1).",
+              "examples": [
+                "M5"
+              ],
+              "title": "Timeframe",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Number of bars to return (1..5000).",
+            "in": "query",
+            "name": "count",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Number of bars to return (1..5000).",
+              "maximum": 5000,
+              "minimum": 1,
+              "title": "Count",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "ISO-8601 UTC end time. Default = now.",
+            "in": "query",
+            "name": "end_time",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "ISO-8601 UTC end time. Default = now.",
+              "examples": [
+                "2026-06-01T17:00:00Z"
+              ],
+              "title": "End Time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "bad_timeframe": {
+                    "summary": "Invalid timeframe",
+                    "value": {
+                      "error": {
+                        "code": "REJECTED",
+                        "message": "unknown timeframe 'X1'; valid: M1, ..."
+                      },
+                      "ok": false
+                    }
+                  },
+                  "ok": {
+                    "summary": "M5 EURUSD \u00d73",
+                    "value": {
+                      "data": {
+                        "candles": [
+                          {
+                            "close": 1.16168,
+                            "high": 1.16182,
+                            "low": 1.1616,
+                            "open": 1.16172,
+                            "real_volume": 0,
+                            "spread": 3,
+                            "tick_volume": 142,
+                            "time": "2026-06-01T17:50:00+00:00",
+                            "time_msc": 1780336200000
+                          }
+                        ],
+                        "symbol": "EURUSD",
+                        "timeframe": "M5"
+                      },
+                      "ok": true
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CandlesEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Historical OHLC bars",
+        "tags": [
+          "symbol"
+        ]
+      }
+    },
+    "/symbol/{symbol}/tick": {
+      "get": {
+        "description": "Returns the broker's last-quoted tick (bid, ask, spread). Useful for manual / read-only queries; the trading-agent does NOT poll this on a hot path. Adds the symbol to Market Watch on demand.\n\nNote: this is a snapshot, not a stream. The freshness depends on whether the symbol is currently in the terminal's Market Watch.",
+        "operationId": "symbol_tick_symbol__symbol__tick_get",
+        "parameters": [
+          {
+            "description": "Broker symbol e.g. `EURUSD`.",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "description": "Broker symbol e.g. `EURUSD`.",
+              "examples": [
+                "EURUSD"
+              ],
+              "title": "Symbol",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "not_found": {
+                    "summary": "Unknown symbol",
+                    "value": {
+                      "error": {
+                        "code": "SYMBOL_NOT_FOUND",
+                        "message": "symbol 'ZZZZZ' not found"
+                      },
+                      "ok": false
+                    }
+                  },
+                  "ok": {
+                    "summary": "Live EURUSD tick",
+                    "value": {
+                      "data": {
+                        "ask": 1.16513,
+                        "bid": 1.1651,
+                        "spread_points": 3,
+                        "symbol": "EURUSD",
+                        "time": "2026-06-01T13:55:42+00:00",
+                        "time_msc": 1780322142123,
+                        "volume": 14.0
+                      },
+                      "ok": true
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SymbolTickEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Live last-known bid/ask for a symbol",
+        "tags": [
+          "symbol"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Liveness + connection status. Hit this first; everything else assumes `mt5_connected: true`.",
+      "name": "health"
+    },
+    {
+      "description": "Read-only symbol metadata. Returns tick size, tick value, lot step, **stops level** (minimum SL/TP distance in points), and trade mode. Required input to compute order lots.",
+      "name": "symbol"
+    },
+    {
+      "description": "Pending order lifecycle: place / modify / cancel / query. Pending orders are idempotent by `(magic, client_order_id)`.",
+      "name": "order"
+    },
+    {
+      "description": "Open position lifecycle: modify SL/TP / close (full or partial) / query. Positions are owned by the broker once filled \u2014 Atlas tracks them by ticket + magic.",
+      "name": "position"
+    },
+    {
+      "description": "List orders/positions filtered by `magic`. The trading-agent polls these on a cron to detect drift between DB state and broker state.",
+      "name": "reconciliation"
+    }
+  ]
+}
