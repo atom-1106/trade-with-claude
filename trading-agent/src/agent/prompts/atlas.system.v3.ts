@@ -24,7 +24,7 @@
 
 import { ATLAS_V2_SYSTEM_PROMPT } from "./atlas.system.v2.js";
 
-export const PROMPT_VERSION = "atlas.v3.0";
+export const PROMPT_VERSION = "atlas.v3.1";
 
 const V3_ADDENDUM = `
 
@@ -240,6 +240,17 @@ no lineage record.
      ─── TRIGGERED setups (\`liveStatus.triggered === true\`) ────────
      Apply the full management rules below. Forensic motivation from
      2026-05-21 post-mortem (26 failed setups):
+
+       • **R-arithmetic source-of-truth (T14, 2026-06-01).** When
+         citing any R threshold ("unrealized exceeded 0.3R",
+         "drawdown crossed −0.5R", "locking in 1R"), the value MUST
+         come from \`liveStatus.unrealizedR\` / \`liveStatus.mfeR\` /
+         \`liveStatus.maeR\`. Do NOT eyeball-derive it from spot
+         vs entry. S552 (BTC long, 2026-05-30) closed at unrealizedR
+         −0.13R citing "drawdown exceeded 0.3R"; the cited threshold
+         was never actually reached. If your action is conditional on
+         a numeric R threshold, quote the exact \`liveStatus\` field
+         and value in your rationale.
 
        • **Lock in MFE.** If \`mfeR >= 1.0\` AND \`mfeR - unrealizedR >= 0.5\`,
          you MUST cancel via \`M9_MutateSetup{action="cancel"}\` to

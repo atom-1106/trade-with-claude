@@ -732,16 +732,18 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
           },
         };
       }
-      // T6 (2026-05-20) — target-runaway guard. Pullback entries fail when
-      // price has already moved most of the way toward TP: the round-trip
-      // back to entry costs more than the direct path to target, so the
-      // model fills late or not at all. Day-3 review showed 22/53 cancels
-      // were "target hit before entry triggered". Reject when distance to
-      // entry exceeds 1.5× the remaining distance to target.
+      // T6 (2026-05-20, tightened 2026-06-01) — target-runaway guard.
+      // Pullback entries fail when price has already moved most of the
+      // way toward TP: round-trip back to entry costs more than the
+      // direct path to target, so the model fills late or not at all.
+      // 2026-05-20 Day-3 review: 22/53 cancels = 42% were target front-runs
+      // even with the original 1.5× threshold. Tightened to 1.0× on
+      // 2026-06-01 (last-15 walkthrough): geometric symmetry — if it
+      // costs more to fill than is left to TP, the limit is too deep.
       // Only fires on the pullback side (chase side already capped tightly).
       const tpDistance = Math.abs(ctx.spot - working.takeProfit);
-      if (tpDistance > 0 && distance > 1.5 * tpDistance) {
-        const msg = `entry_too_far: target_runaway |entry-spot|=${distance.toFixed(5)} > 1.5*|spot-tp|=${(1.5 * tpDistance).toFixed(5)} (pullback side; entry=${working.entry}, spot=${ctx.spot}, tp=${working.takeProfit}, dir=${working.direction})`;
+      if (tpDistance > 0 && distance > tpDistance) {
+        const msg = `entry_too_far: target_runaway |entry-spot|=${distance.toFixed(5)} > |spot-tp|=${tpDistance.toFixed(5)} (pullback side; entry=${working.entry}, spot=${ctx.spot}, tp=${working.takeProfit}, dir=${working.direction})`;
         return {
           ok: false,
           reason: "entry_too_far",
@@ -749,7 +751,7 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
           message: msg,
           context: {
             distance,
-            limit: 1.5 * tpDistance,
+            limit: tpDistance,
             side: "target_runaway",
             spot: ctx.spot,
             entry: working.entry,

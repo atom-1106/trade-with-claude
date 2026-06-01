@@ -40,6 +40,13 @@ export interface ToolGateShapeSnapshot {
   spot: number | null;
   /** 1m ATR (volatility.ltfAtr). Pairs with `spot` for P7. */
   atr1m: number | null;
+  /** Noise-stop floor (`volatility.minStopDistance`,
+   *  `max(spread×3, L2_STOP_FLOOR×ATR, SYMBOL_ABSOLUTE_FLOOR)`).
+   *  T12 (2026-06-01) — propagated to M9 mutate path so existing P6
+   *  `stop_too_tight` gate fires when the LLM tightens SL below the
+   *  noise floor (S563-class failure). Null ⇒ snapshot pre-T12 or
+   *  ATR missing; gate then no-ops, matching previous behaviour. */
+  minStopDistance: number | null;
   /** HTF swing high price levels — TP magnets for longs (R3). */
   htfHighs: number[];
   /** HTF swing low price levels — TP magnets for shorts (R3). */

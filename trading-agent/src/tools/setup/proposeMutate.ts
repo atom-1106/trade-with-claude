@@ -958,7 +958,12 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
       directionActiveSetupId: {},
       minRr: cfg.MIN_RR,
       configuredMinRr: cfg.MIN_RR,
-      minStopDistance: null,
+      // T12 (2026-06-01) — populate from snapshot so P6 stop_too_tight
+      // fires on SL-tighten patches that drop below the noise floor.
+      // S563 failure mode: agent tightened SL to 86pts above sweep,
+      // got stopped on routine volatility, lost +1.50R MFE for −0.57R.
+      // Pre-T12 this was hardcoded null (gate silently no-op'd).
+      minStopDistance: mutateShape?.minStopDistance ?? null,
       spot: mutateShape?.spot ?? null,
       atr1m: mutateShape?.atr1m ?? null,
       // T12 (2026-05-21) — same bundle-derived auto-shaping context the

@@ -430,12 +430,12 @@ describe("runGateChain — operational floors (non-terminal)", () => {
     expect(r.ok).toBe(true);
   });
 
-  // T6 (2026-05-20): target-runaway guard on pullback side.
-  it("rejects entry_too_far target_runaway when |entry-spot| > 1.5*|spot-tp|", () => {
+  // T6 (2026-05-20, tightened 2026-06-01): target-runaway guard on pullback side.
+  it("rejects entry_too_far target_runaway when |entry-spot| > |spot-tp|", () => {
     // short pullback: spot 1.1640, entry 1.16502 (above), tp 1.16371.
-    // |entry-spot|=0.00102; |spot-tp|=0.00029; 1.5*tp_dist=0.000435.
-    // distance > 1.5*tp_dist → reject. Stop wide enough that the basic
-    // pullback caps pass (stopDist=0.00073, 2*stopDist=0.00146 > 0.00102).
+    // |entry-spot|=0.00102; |spot-tp|=0.00029; 0.00102 > 0.00029 → reject.
+    // Stop wide enough that the basic pullback caps pass
+    // (stopDist=0.00073, 2*stopDist=0.00146 > 0.00102).
     const r = runGateChain(
       baseArmed({ direction: "short", entry: 1.16502, stopLoss: 1.16575, takeProfit: 1.16371, riskRewardR: 2.79 }),
       baseCtx({ spot: 1.16400, atr1m: 0.00040 }),
@@ -449,7 +449,7 @@ describe("runGateChain — operational floors (non-terminal)", () => {
     }
   });
 
-  it("accepts pullback when target_runaway ratio is within 1.5×", () => {
+  it("accepts pullback when target_runaway ratio is well within 1.0×", () => {
     // long pullback: spot=1.100, entry=1.0995 (below), tp=1.103.
     // |entry-spot|=0.0005; |spot-tp|=0.003; ratio=0.17 — well within 1.5.
     const r = runGateChain(

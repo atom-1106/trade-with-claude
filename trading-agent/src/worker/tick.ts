@@ -453,6 +453,9 @@ export async function runSymbolTick(symbol: string): Promise<TickReport> {
           await writeToolGateShape(symbol, {
             spot: _spot,
             atr1m: _volBlock?.ltfAtr ?? null,
+            // T12 (2026-06-01) — propagate minStopDistance so the M9
+            // re-gate path can run P6 stop_too_tight on SL patches.
+            minStopDistance: _volBlock?.minStopDistance ?? null,
             htfHighs: _htfHighs,
             htfLows: _htfLows,
             evidence: _bundleEvidence,

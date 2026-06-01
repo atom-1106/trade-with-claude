@@ -372,7 +372,7 @@ export async function spawnClaudeCode(input: ClaudeCodeRunnerInput): Promise<Run
   // ── Build prompt ────────────────────────────────────────────────────
   // Reuse the same opening message format as the Gemini runner so the
   // model receives the same head-start regardless of which path is active.
-  // Stage 0.4c: pick atlas.v2.9 (envelope-mode) or atlas.v3.0 (tools-mode)
+  // Stage 0.4c: pick atlas.v2.9 (envelope-mode) or atlas.v3.x (tools-mode)
   // based on AGENT_SETUP_INTERFACE — the tools-mode prompt instructs the
   // model to call M8_ProposeSetup / M9_MutateSetup directly instead of
   // populating envelope.armedSetups[] / setupMutations[].

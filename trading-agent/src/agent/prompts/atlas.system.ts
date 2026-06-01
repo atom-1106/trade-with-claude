@@ -3,7 +3,7 @@
  *
  * Picks the right prompt + version based on `AGENT_SETUP_INTERFACE`:
  *   - "envelope" → atlas.v2.9 (legacy, envelope.armedSetups[] flow)
- *   - "tools"    → atlas.v3.0 (M8_ProposeSetup / M9_MutateSetup direct)
+ *   - "tools"    → atlas.v3.x (M8_ProposeSetup / M9_MutateSetup direct)
  *
  * Centralising this here keeps the runner + tick + runnerTypes from
  * each having to know which version maps to which mode.
