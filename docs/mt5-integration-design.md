@@ -1,0 +1,183 @@
+# MT5 integration design (future)
+
+This document captures the shape of the FUTURE integration between Atlas
+setups and MT5 orders. Implementation is **not** part of the current sprint —
+the wrapper landed standalone, takes primitives only, and has no DB access.
+
+The goal is to turn paper-tracked setups (rows in the `setups` table) into
+real broker orders, and reconcile the two so the database always reflects the
+live broker state.
+
+## Architecture sketch
+
+```
+┌────────────────┐     proposeMutate.proposeSetup
+│ Atlas worker   │─────────────────────────────────────┐
+│  (tools/setup/ │                                     ▼
+│  proposeMutate)│                       ┌──────────────────────┐
+└────────────────┘ ◄────update/cancel────│  brokerService.ts    │ (NEW)
+        │                                │  (orchestrates       │
+        │  insertSetup / updateSetupCols │   wrapper + DB)      │
+        ▼                                └──────────────────────┘
+┌────────────────┐                                  │
+│ PostgreSQL     │ ◄──── setups.payload.broker ─────┘
+│  setups        │
+│  setup_lineage │       reconciliation cron
+│                │ ◄────────────────────────────────┐
+└────────────────┘                                  │
+                                                    │
+                                          ┌──────────────────┐
+                                          │  Mt5Client       │
+                                          │  (this sprint)   │
+                                          └──────────────────┘
+                                                    │
+                                                  HTTP
+                                                    ▼
+                                          ┌──────────────────┐
+                                          │ Python sidecar   │
+                                          │ (this sprint)    │
+                                          └──────────────────┘
+                                                    │
+                                              MetaTrader5 lib
+                                                    │
+                                                    ▼
+                                          ┌──────────────────┐
+                                          │ MT5 terminal     │
+                                          │ (broker-server)  │
+                                          └──────────────────┘
+```
+
+Both grey boxes (`brokerService.ts`, reconciliation cron) are **out of scope**
+for this sprint. They depend on the wrapper but require careful design
+around partial failures, retries, and DB schema.
+
+## Setup payload extension
+
+Add a `broker` block to `setups.payload`:
+
+```ts
+type SetupBrokerState = {
+  /** Magic number used at place time. */
+  magic: number;
+  /** Active broker ticket. For pending → ticket from order_send.order;
+   *  for triggered_open → ticket from order_send.position. Null after closure. */
+  ticket: number | null;
+  /** Original clientOrderId passed to the wrapper (= setupId). */
+  comment: string;
+  /** Lots placed. Survives partial-close updates by tracking remaining lots. */
+  lots: number;
+  /** ISO8601 of last successful sidecar sync. */
+  lastSyncTs: string;
+  /** Last broker error code (if any) — UI surfaces this for stuck setups. */
+  lastError?: { code: string; message: string; ts: string };
+  /** Final realised PnL in account currency, populated on closure. */
+  realisedUSD?: number;
+};
+```
+
+Why JSONB and not a side table:
+- 1:1 relationship with setups — no need for joins.
+- Query patterns are setup-scoped (open by setupId, list-by-status).
+- A separate `setup_brokers` table is preferable only if we add per-setup
+  history (multiple tickets due to partial fills, scale-ins). Defer.
+
+## Lifecycle integration points
+
+### Create — `proposeSetup` (status `armed`)
+
+After `insertSetup` returns, call `brokerService.placeForSetup(setupId)`:
+1. Read setup row (entry/stop/target/direction/symbol).
+2. `getSymbolSpec` → `sizeOrder` from `risk_target_usd`.
+3. `placeOrder({ side: <direction>_limit, clientOrderId: setupId, magic })`.
+4. On success → write `payload.broker = {ticket, magic, comment, lots, lastSyncTs}`.
+5. On `IDEMPOTENT_HIT` → record existing ticket (treat as success).
+6. On retryable error → leave broker block empty; cron will retry.
+7. On terminal error (`INVALID_STOPS`, `INSUFFICIENT_MARGIN`) → mark setup
+   `cancelled` with reason `broker_rejected` and stamp `lastError`.
+
+### Update — `mutateSetup action=update`
+
+Existing flow already calls `updateSetupColumns`. Extend to:
+- If `payload.broker.ticket` exists AND status is `armed` → `modifyOrder`.
+- If status is `triggered_open` → `modifyPosition` (only SL/TP fields — entry
+  is locked).
+- On `ORDER_NOT_FOUND` → broker filled or cancelled out of band; trigger an
+  immediate reconcile to find the position.
+
+### Cancel — `mutateSetup action=cancel`
+
+- Status `armed` → `cancelOrder`. Then `recordEarlyCancelOutcome`.
+- Status `triggered_open` → `closePosition` at market. Then standard
+  `recordOutcome` (post-mortem reads broker fill price, not candle-derived).
+
+### Trigger detection — replace candle-based heuristic
+
+Today, `agentSetupReevaluator.entryTouched` polls candles and flips
+`armed → triggered_open` when a candle wick crosses entry. With broker fills:
+- Replace polling with broker-side `IS_FILLED` notification (sidecar exposes
+  `/orders/{ticket}` returning `state="filled"` — long-poll or websocket
+  upgrade).
+- Stamp `triggered_open` immediately on the actual fill price, not the wick.
+- This eliminates I3 (candle-vs-broker mismatch) entirely.
+
+### Outcome detection — replace candle-based heuristic
+
+Today, `outcomeJob` walks candles to detect SL/TP hits. With brokers:
+- Subscribe to position-closed events.
+- Compute realised PnL directly from the broker (no slippage estimation).
+- `closeSource = "broker"` instead of `"candle"`.
+
+## Reconciliation cron
+
+Runs every 30s alongside `worker/keepalive`:
+1. `listOrdersByMagic(MT5_BROKER_MAGIC)` → set of (ticket → lots).
+2. `listPositionsByMagic(MT5_BROKER_MAGIC)` → set of (ticket → lots).
+3. Query DB: setups with `status IN ('armed', 'triggered_open')` AND
+   `payload.broker.ticket IS NOT NULL`.
+4. Diff:
+   - DB-only ticket → broker-side cancellation/fill we missed → fetch
+     `/order/{ticket}` to learn final state, drive lifecycle transition.
+   - Broker-only ticket with our magic → manual broker action; alert critic.
+   - Both present → no-op (touch `lastSyncTs`).
+5. On any drift > N times in M minutes → critic-side `BROKER_DRIFT` alert.
+
+## Test environments
+
+| Env | Magic | MT5 account | Sidecar host |
+|---|---|---|---|
+| local-dev | `420692` | demo (Forex.com or similar) | this Windows host |
+| integration-test | `420693` | demo (separate account) | CI-on-Windows runner |
+| prod | `420691` | live | dedicated server next to MT5 |
+
+Magics never overlap so reconciliation by magic is environment-isolated.
+
+## Open questions (deferred)
+
+1. **Partial-close strategy** — Atlas v3 doesn't currently propose partial
+   exits. If T15/T16 (planned tier-2) introduce them, do we want
+   `closePosition({ volume: half })` or full-close-then-replace? The wrapper
+   supports both — agent flow needs a `mutateSetup action=partial_close`.
+2. **Account-currency conversion** — symbols with non-USD profit currency on
+   a USD account (e.g. EUR-quoted instruments) need an FX rate. Plan: at
+   reconcile-time, fetch USDXXX from the broker tick and cache it; pass to
+   `sizeOrder.quoteToAccountFx`.
+3. **Symbol mapping** — Atlas uses `EUR/USD`; brokers vary (`EURUSD`,
+   `EURUSD.r`, `EURUSD-pro`). Add `app_config` table column
+   `mt5_symbol_alias` (JSONB map).
+4. **Webhooks vs polling** — MT5 doesn't ship a webhook system out of the
+   box; sidecar can implement long-poll on `/order/{ticket}/wait` or convert
+   the polling cron to push via Server-Sent Events. Polling wins for v1.
+
+## Migration plan (when integration sprint kicks off)
+
+1. Land `brokerService.ts` (DB-aware orchestrator).
+2. Add JSONB validation for `payload.broker` (zod schema in dbStore).
+3. Wire `proposeSetup` first (create-only path) behind a feature flag.
+4. Run shadow-mode for one week: agent decides + DB tracks + broker places
+   on demo account. Reconcile drift but don't act on it.
+5. Wire `mutateSetup` (update + cancel).
+6. Replace candle-based trigger detection with broker fill events.
+7. Replace candle-based outcome detection with broker close events.
+8. Promote magic 420692 → 420691 for prod cutover.
+
+Each step ships behind its own flag so rollback is one-env-var away.
