@@ -323,6 +323,15 @@ const Schema = z.object({
    *  container at /gcp). Linux/macOS: ~/.config/gcloud   Windows: %APPDATA%/gcloud */
   GCLOUD_ADC_DIR: z.string().optional(),
 
+  // MT5 broker sidecar (standalone — not yet wired into propose/outcome flow).
+  /** Base URL of the MT5 broker FastAPI sidecar. Empty disables the integration. */
+  MT5_BROKER_URL: z.string().url().default("http://127.0.0.1:8770"),
+  /** HTTP timeout for broker calls. */
+  MT5_BROKER_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+  /** Magic number stamped on every order. Per-env: 420691=prod, 420692=demo,
+   *  420693=integration-test. Reconciliation filters by this magic. */
+  MT5_BROKER_MAGIC: z.coerce.number().int().nonnegative().default(420692),
+
   // Misc
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   NODE_ENV: z.string().default("development"),
