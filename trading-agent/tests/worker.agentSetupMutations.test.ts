@@ -100,7 +100,7 @@ describe("applySetupMutations", () => {
     expect(deps.findById).toHaveBeenCalledWith(100);
   });
 
-  it("cancel action sets cancelled+cancelReason+cancelledAt; no column changes", async () => {
+  it("cancel action sets cancelled+cancelReason+cancelledAt and status=cancelled", async () => {
     const env = makeEnvelope([
       { targetId: "atlas-1", action: "cancel", reason: "News risk" },
     ]);
@@ -109,7 +109,7 @@ describe("applySetupMutations", () => {
     });
     expect(updateCalls).toHaveLength(1);
     const { cols, payloadPatch } = updateCalls[0];
-    expect(cols).toEqual({});
+    expect(cols).toEqual({ status: "cancelled" });
     expect(payloadPatch.cancelled).toBe(true);
     expect(payloadPatch.cancelReason).toBe("News risk");
     expect(typeof payloadPatch.cancelledAt).toBe("string");

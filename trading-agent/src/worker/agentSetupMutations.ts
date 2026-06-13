@@ -84,7 +84,7 @@ export interface MutationDeps {
   /** Apply column + payload patch atomically. Returns the new id (== input). */
   updateSetup: (
     id: number,
-    cols: { stop?: number; target?: number; rr?: number },
+    cols: { stop?: number; target?: number; rr?: number; status?: string },
     payloadPatch: Record<string, unknown>,
   ) => Promise<void>;
   /**
@@ -163,6 +163,7 @@ function realDeps(): MutationDeps {
                 target     = COALESCE($3::double precision, target),
                 rr         = COALESCE($4::double precision, rr),
                 rr_current = COALESCE($4::double precision, rr_current),
+                status     = COALESCE($6::text, status),
                 payload    = COALESCE(payload, '{}'::jsonb) || $5::jsonb
           WHERE id = $1`,
         [
@@ -171,6 +172,7 @@ function realDeps(): MutationDeps {
           cols.target ?? null,
           cols.rr ?? null,
           JSON.stringify(payloadPatch),
+          cols.status ?? null,
         ],
       );
     },
@@ -223,7 +225,7 @@ export async function applySetupMutations(
         continue;
       }
 
-      const cols: { stop?: number; target?: number; rr?: number } = {};
+      const cols: { stop?: number; target?: number; rr?: number; status?: string } = {};
       const payloadPatch: Record<string, unknown> = {
         lastMutation: {
           action: m.action,
@@ -376,6 +378,7 @@ export async function applySetupMutations(
         payloadPatch.cancelled = true;
         payloadPatch.cancelReason = m.reason;
         payloadPatch.cancelledAt = now;
+        cols.status = "cancelled";
       } else {
         // action === "update"
         if (m.patch?.stopLoss !== undefined) {
@@ -485,8 +488,10 @@ export async function applySetupMutations(
       await deps.updateSetup(row.id, cols, payloadPatch);
       applied.push({ targetId: m.targetId, setupId: row.id, action: m.action });
 
-      // Phase 2.5a — lineage row for this mutation. Helper never throws.
-      void appendSetupLineage({
+      // Phase 2.5a — lineage row for this mutation. Await so status + lineage
+      // stay aligned; updateSetup already flips status on cancel as belt-and-
+      // braces when appendSetupLineage fails silently.
+      await appendSetupLineage({
         setupId: row.id,
         eventKind: m.action === "cancel" ? "cancelled" : "updated",
         runId,

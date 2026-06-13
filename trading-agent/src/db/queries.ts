@@ -209,6 +209,8 @@ export async function listActiveAtlasWatchlist(
          FROM setups s
         WHERE s.symbol = $1
           AND s.status IN ('armed','triggered_open')
+          AND COALESCE(s.payload->>'cancelled', '') <> 'true'
+          AND COALESCE(s.payload->>'expired', '') <> 'true'
           AND NOT EXISTS (
             SELECT 1 FROM setup_lineage l
              WHERE l.setup_id = s.id
@@ -851,6 +853,8 @@ export async function listActiveWatchlist(limit = 100): Promise<ActiveWatchlistR
             LIMIT 1
          ) l ON TRUE
         WHERE s.status IN ('armed','triggered_open')
+          AND COALESCE(s.payload->>'cancelled', '') <> 'true'
+          AND COALESCE(s.payload->>'expired', '') <> 'true'
         ORDER BY s.ts DESC
         LIMIT $1`,
       [clamped],
