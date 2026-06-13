@@ -17,9 +17,13 @@ const health = await client.getHealth();
 const spec = await client.getSymbolSpec("EURUSD");
 
 const sized = sizeOrder({
-  spec: spec.ok ? spec.data : (() => { throw new Error("no spec"); })(),
+  spec: spec.ok
+    ? spec.data
+    : (() => {
+        throw new Error("no spec");
+      })(),
   riskUSD: 15,
-  entry: 1.10,
+  entry: 1.1,
   stop: 1.095,
 });
 if (!sized.ok) throw new Error(sized.message);
@@ -28,9 +32,9 @@ const place = await client.placeOrder({
   symbol: "EURUSD",
   side: "buy_limit",
   lots: sized.lots,
-  entryPrice: 1.10,
+  entryPrice: 1.1,
   stopLoss: 1.095,
-  takeProfit: 1.110,
+  takeProfit: 1.11,
   magic: config.MT5_BROKER_MAGIC,
   clientOrderId: `setup-${setupId}`,
 });
@@ -46,7 +50,7 @@ if (!place.ok) {
 
 Every method returns a `BrokerResult<T> = { ok: true; data } | { ok: false; error }`.
 The client never throws on broker failures — it always returns the discriminated
-union. Throws *only* on bugs (e.g. illegal request shape).
+union. Throws _only_ on bugs (e.g. illegal request shape).
 
 ## Result helpers
 
@@ -54,8 +58,8 @@ union. Throws *only* on bugs (e.g. illegal request shape).
 import { isRetryable, isNoOp } from "./broker/mt5/errors.js";
 
 if (!result.ok) {
-  if (isRetryable(result.error)) /* schedule retry */;
-  if (isNoOp(result.error))      /* treat as success */;
+  if (isRetryable(result.error)) /* schedule retry */ ;
+  if (isNoOp(result.error)) /* treat as success */ ;
 }
 ```
 
@@ -91,13 +95,13 @@ setupId ↔ ticket in `setups.payload.broker`. See
 
 ## Future call sites (not wired this sprint)
 
-| Atlas action | Broker call |
-|---|---|
-| `proposeMutate.proposeSetup` (after `insertSetup`) | `placeOrder({ side: ..._limit, ... })` |
-| `proposeMutate.mutateSetup action=update` (currentEntry/stop/target patch) | `modifyOrder` if `armed`; `modifyPosition` if `triggered_open` |
-| `proposeMutate.mutateSetup action=cancel` (when `armed`) | `cancelOrder` |
-| Trigger detection (`agentSetupReevaluator`) | replaced by broker fill webhook |
-| Outcome detection (`outcomeJob`) | replaced by broker close webhook (positions auto-closed by MT5) |
+| Atlas action                                                               | Broker call                                                     |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `proposeMutate.proposeSetup` (after `insertSetup`)                         | `placeOrder({ side: ..._limit, ... })`                          |
+| `proposeMutate.mutateSetup action=update` (currentEntry/stop/target patch) | `modifyOrder` if `armed`; `modifyPosition` if `triggered_open`  |
+| `proposeMutate.mutateSetup action=cancel` (when `armed`)                   | `cancelOrder`                                                   |
+| Trigger detection (`agentSetupReevaluator`)                                | replaced by broker fill webhook                                 |
+| Outcome detection (`outcomeJob`)                                           | replaced by broker close webhook (positions auto-closed by MT5) |
 
 ## Tests
 
