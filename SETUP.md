@@ -1,21 +1,71 @@
 # Trading Agent — End-to-End Setup Guide
 
-> **Audience**: anyone cloning this repository for the first time.
-> **Goal**: a green dashboard at http://localhost:9103 with live ticks, in under 30 minutes.
+> **Audience**: anyone cloning this repository for the first time, or restarting
+> after a reboot.
+> **Goal**: a green dashboard at http://localhost:9103 with live ticks.
 >
-> Every command and file path below is verified against the source. No
-> guessing. No "should work". If a step fails, the troubleshooting block
-> at the bottom of that section explains why.
+> Every command and file path below is verified against the source. If a step
+> fails, the troubleshooting block at the bottom of that section explains why.
+
+---
+
+## Quick restart (already set up — e.g. after a PC reboot)
+
+If you have run first-time setup before, you only need to bring infra services
+back up, then start the Node/Python processes.
+
+### 1. Confirm infra is running
+
+```powershell
+# Postgres — default on this machine is port 5434 (see trading-agent/.env)
+$env:PGPASSWORD='trading'
+psql -h localhost -p 5434 -U trading -d trading -c "SELECT 1"
+
+# Redis (Memurai on Windows)
+Get-Service Memurai | Select-Object Name, Status
+# Status should be Running. If not:
+#   Start-Service Memurai
+
+# Optional: FalkorDB (Graphiti) — Podman container on port 6380
+podman ps --filter name=falkordb --format "{{.Names}}  {{.Status}}  {{.Ports}}"
+netstat -ano | findstr ":6380"
+```
+
+### 2. Start the trading stack
+
+```powershell
+cd e:\ClaudeCode\claude-code-main\trading-agent
+npm run build          # skip if you haven't changed code since last build
+.\start-all.ps1
+```
+
+Open http://localhost:9103. The worker schedules its first tick within
+`TICK_INTERVAL_MS` (15 min by default in the DB overlay; 5 min in `.env`).
+
+### 3. Verify
+
+```powershell
+Invoke-WebRequest http://localhost:9103/api/setups/watchlist -UseBasicParsing | Select StatusCode
+Invoke-WebRequest http://localhost:9100/health -UseBasicParsing | Select -ExpandProperty Content
+Get-Content .worker.err.log -Tail 20
+```
+
+### Stop
+
+```powershell
+cd e:\ClaudeCode\claude-code-main\trading-agent
+.\stop-all.ps1
+```
 
 ---
 
 ## 0. What this project actually is
 
-Three independent runtime processes plus three datastores plus an optional
-LLM agent. The trading-agent ingests OHLC candles from TwelveData, runs a
-deterministic 9-gate verdict pipeline, optionally calls an LLM ("Atlas
-agent") to propose armed setups, persists everything to Postgres/Redis,
-and surfaces it through a web dashboard.
+Three independent runtime processes plus two datastores plus optional sidecars.
+The trading-agent ingests OHLC candles from TwelveData, runs a deterministic
+9-gate verdict pipeline, optionally calls an LLM ("Atlas agent") to propose
+armed setups, persists everything to Postgres/Redis, and surfaces it through a
+web dashboard.
 
 ```
 TwelveData (REST) ──► Worker ──► Postgres (TimescaleDB)
@@ -32,17 +82,22 @@ TwelveData (REST) ──► Worker ──► Postgres (TimescaleDB)
                 (port 9103)    serves UI to browser
 ```
 
-| Process    | Port | Purpose                                                |
-| ---------- | ---- | ------------------------------------------------------ |
-| Worker     | 9102 | Tick loop: ingest → pipeline → agent → persist         |
-| Critic     | 9100 | Health endpoint (audit sidecar; isolated DB)           |
-| Critic UI  | 9101 | Triage dashboard (proxied by main dashboard)           |
-| Dashboard  | 9103 | Browser UI — config editor, watchlist, postmortems     |
-| Web (Next) | 3000 | (Optional) richer Next.js frontend in [web/](web/)     |
-| Postgres   | 5432 | TimescaleDB — candles + analyses + setups + lineage    |
-| Redis      | 6379 | Hot tail, pubsub, lineage stream, rejection ring       |
-| FalkorDB   | 6380 | (Optional) temporal knowledge graph (Graphiti sidecar) |
-| Graphiti   | 8765 | (Optional) Python sidecar projecting lineage to graph  |
+| Process          | Port      | Purpose                                                |
+| ---------------- | --------- | ------------------------------------------------------ |
+| Worker           | 9102      | Tick loop: ingest → pipeline → agent → persist         |
+| Critic health    | 9100      | `/health` endpoint (audit sidecar; isolated DB)        |
+| Critic triage UI | 9101      | Triage dashboard (proxied by main dashboard)           |
+| Dashboard        | 9103      | Browser UI — config editor, watchlist, postmortems     |
+| Web (Next)       | 3000      | (Optional) richer Next.js frontend in [web/](web/)     |
+| MT5 broker       | 8770      | (Optional) Python FastAPI sidecar for MetaTrader 5     |
+| Postgres         | 5432/5434 | TimescaleDB — candles + analyses + setups + lineage    |
+| Redis            | 6379      | Hot tail, pubsub, lineage stream, rejection ring       |
+| FalkorDB         | 6380      | (Optional) temporal knowledge graph (Graphiti sidecar) |
+| Graphiti         | 8765      | (Optional) Python sidecar projecting lineage to graph  |
+
+> **Port note**: some Windows apps (e.g. Logitech G Hub) bind `127.0.0.1:9100`.
+> The critic binds `0.0.0.0:9100` and still works; health checks should use
+> `http://localhost:9100/health` (not the loopback-only address).
 
 ---
 
@@ -50,29 +105,31 @@ TwelveData (REST) ──► Worker ──► Postgres (TimescaleDB)
 
 Install these on the host **before** anything else.
 
-| Tool                           | Version      | Why                                               |
-| ------------------------------ | ------------ | ------------------------------------------------- |
-| **Node.js**                    | 20.x or 22.x | All TypeScript runtimes (worker/critic/dashboard) |
-| **npm**                        | 10.x+        | Package manager                                   |
-| **Docker Desktop**             | 24.x+        | Recommended path for Postgres + Redis + sidecars  |
-| **PostgreSQL client** (`psql`) | 16.x         | Optional — for poking the DB directly             |
-| **Git**                        | any          | Cloning                                           |
+| Tool                         | Version   | Why                                               |
+| ---------------------------- | --------- | ------------------------------------------------- |
+| **Node.js**                  | 20.x–24.x | All TypeScript runtimes (worker/critic/dashboard) |
+| **npm**                      | 9.x+      | Package manager                                   |
+| **PostgreSQL + TimescaleDB** | 16+       | Primary datastore (hypertables for candles)       |
+| **Redis-compatible server**  | 7.x       | Memurai on Windows, or Redis in Docker            |
+| **Python**                   | 3.11+     | Graphiti projector + MT5 broker sidecars          |
+| **Git**                      | any       | Cloning                                           |
 
 **Optional** (only if you opt into the corresponding feature):
 
-| Tool             | Needed when                                                      |
-| ---------------- | ---------------------------------------------------------------- |
-| **gcloud**       | You'll route the LLM through Vertex AI (Gemini or Claude on GCP) |
-| **Bun**          | You want to rebuild the bundled Claude Code CLI from source      |
-| **Python 3.11+** | You'll run the Graphiti projector natively (not in Docker)       |
+| Tool               | Needed when                                                    |
+| ------------------ | -------------------------------------------------------------- |
+| **Podman** (or Docker) | FalkorDB sidecar on Windows; full compose stack on Linux/macOS |
+| **gcloud**         | Vertex AI routing (Gemini agent, post-mortem, critic enricher) |
+| **MetaTrader 5**   | MT5 broker sidecar on Windows                                  |
+| **psql**           | Direct DB inspection                                           |
 
 ### Verify
 
 ```powershell
-node --version    # v20.x or v22.x
-npm --version     # 10.x or higher
-docker --version  # 24.x or higher
+node --version    # v20.x – v24.x
+npm --version     # 9.x or higher
 git --version
+.\.venv\Scripts\python.exe --version   # 3.11+
 ```
 
 ---
@@ -85,20 +142,111 @@ cd claude-code\trading-agent
 npm ci
 ```
 
+Also install Python deps for optional sidecars (once):
+
+```powershell
+cd e:\ClaudeCode\claude-code-main
+.\.venv\Scripts\python.exe -m pip install -r trading-agent\graphiti-projector\requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r mt5-broker\requirements.txt   # Windows + MT5 only
+```
+
 > `npm ci` is faster and reproducible from `package-lock.json`. Use
 > `npm install` only if you intend to modify dependencies.
 
 ---
 
-## 3. Bring up the datastores (Docker)
+## 3. Bring up the datastores
 
-The compose file lives at [trading-agent/docker/docker-compose.yml](trading-agent/docker/docker-compose.yml).
+There are **two supported paths**. This repo's primary dev machine uses
+**Path A (Windows native)**. Path B (Docker) works on Linux/macOS/WSL.
 
-### 3a. Datastores only (recommended for development)
+### Path A — Windows native (recommended on this machine)
+
+#### 3A-1. PostgreSQL + TimescaleDB
+
+Install PostgreSQL 16+ with the TimescaleDB extension. On this machine Postgres
+18 listens on **port 5434** (not the default 5432 — another Postgres instance
+occupies 5432).
+
+One-time database setup:
+
+```powershell
+# Run as a superuser (adjust -p if your port differs)
+psql -U postgres -p 5434 -c "CREATE USER trading WITH PASSWORD 'trading';"
+psql -U postgres -p 5434 -c "CREATE DATABASE trading OWNER trading;"
+psql -U postgres -p 5434 -c "CREATE DATABASE critic_db OWNER trading;"
+psql -U postgres -p 5434 -d trading -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
+```
+
+Ensure the Windows service is running:
+
+```powershell
+Get-Service postgresql* | Format-Table Name, Status, DisplayName
+# Start-Service postgresql-x64-18   # if stopped
+```
+
+Verify:
+
+```powershell
+$env:PGPASSWORD='trading'
+psql -h localhost -p 5434 -U trading -d trading -c "\dt"
+psql -h localhost -p 5434 -U trading -l | findstr "trading critic"
+```
+
+#### 3A-2. Redis — Memurai
+
+Install [Memurai](https://www.memurai.com/) (Redis-compatible, runs as a
+Windows service on port **6379**).
+
+```powershell
+Get-Service Memurai
+Start-Service Memurai   # if stopped
+```
+
+Verify (requires `redis-cli` on PATH, or use the dashboard/worker boot logs):
+
+```powershell
+# If redis-cli is available:
+redis-cli -h 127.0.0.1 -p 6379 ping
+# PONG
+```
+
+#### 3A-3. FalkorDB (optional — only if `GRAPHITI_ENABLED=true`)
+
+On this machine FalkorDB runs in **Podman** (WSL-backed `podman-machine-default`) on
+port **6380**. Container name: `trading-falkordb`.
+
+```powershell
+# Start (from trading-agent/docker) — use podman compose on Windows
+cd trading-agent\docker
+podman compose up -d falkordb
+
+# Or start an existing stopped container
+podman start trading-falkordb
+```
+
+Verify:
+
+```powershell
+podman ps --filter name=trading-falkordb
+netstat -ano | findstr ":6380"
+```
+
+> `docker compose` commands in this doc work the same with **`podman compose`**
+> when Podman is your runtime (drop-in on this host).
+
+---
+
+### Path B — Compose stack (Linux / macOS / Podman / Docker)
+
+The compose file lives at
+[trading-agent/docker/docker-compose.yml](trading-agent/docker/docker-compose.yml).
+
+Use `podman compose` or `docker compose` — same flags:
 
 ```powershell
 cd trading-agent\docker
-docker compose up -d timescale redis
+podman compose up -d timescale redis
 ```
 
 This starts:
@@ -114,37 +262,22 @@ docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 # trading-redis      Up (healthy)  0.0.0.0:6379->6379/tcp
 ```
 
-### 3b. Create the isolated Critic database
-
-The critic uses its **own** logical database on the same Postgres instance
-so a critic-side migration cannot corrupt trading data.
+Create the isolated Critic database (once):
 
 ```powershell
 docker exec -e PGPASSWORD=trading trading-timescale `
   createdb -U trading critic_db
 ```
 
-Verify:
+Optional sidecars:
 
 ```powershell
-docker exec -e PGPASSWORD=trading trading-timescale `
-  psql -U trading -l | findstr "trading critic_db"
-# critic_db | trading | UTF8 | ...
-# trading   | trading | UTF8 | ...
+podman compose up -d falkordb graphiti-projector
 ```
 
-### 3c. Optional sidecars (only if you want the temporal-KG features)
-
-```powershell
-docker compose up -d falkordb graphiti-projector
-```
-
-Skip this in your first run. The worker tolerates these being absent
-(`GRAPHITI_ENABLED=false` is the default).
-
-> **Don't** `docker compose up worker critic` in dev — those build the
-> agent inside Docker and re-run on every code change. Run them natively
-> from Node so edits are live (see step 6).
+> **Don't** `podman compose up worker critic` in dev — those build the agent
+> inside Docker and re-run on every code change. Run them natively from Node
+> (see step 6).
 
 ---
 
@@ -167,8 +300,16 @@ You only **must** set one variable for the worker to boot:
 TWELVEDATA_API_KEY=<your-key-from-twelvedata.com>
 ```
 
-Get a free key at <https://twelvedata.com/account/api-keys>. The free
-tier supports 8 requests/minute, enough for a single symbol.
+Get a free key at <https://twelvedata.com/account/api-keys>. The free tier
+supports 8 requests/minute, enough for a single symbol.
+
+**Match your Postgres port** — critical on Windows if not using Docker:
+
+```ini
+TIMESCALE_URL=postgres://trading:trading@localhost:5434/trading
+CRITIC_DB_URL=postgres://trading:trading@localhost:5434/critic_db
+REDIS_URL=redis://localhost:6379
+```
 
 Then optionally adjust:
 
@@ -188,7 +329,7 @@ and the dashboard before adding LLM cost.
 
 Once minimum-viable works, layer these in:
 
-#### Enable the Atlas LLM agent (Gemini-on-Vertex, free Google credits)
+#### Enable the Atlas LLM agent (Gemini-on-Vertex)
 
 ```ini
 AGENT_MODE=claude_code
@@ -196,14 +337,17 @@ CLAUDE_CODE_MODEL=gemini-3.1-pro-preview
 CLAUDE_CODE_USE_GEMINI=true
 CLAUDE_CODE_GEMINI_PROJECT_ID=<your-gcp-project-id>
 CLAUDE_CODE_GEMINI_REGION=global         # MUST be "global" for preview models
-CLAUDE_CODE_DAILY_USD_CAP=10             # Hard cap; agent stops when hit
-CLAUDE_CODE_TURN_CAP=8
-CLAUDE_CODE_TIMEOUT_MS=120000
+CLAUDE_CODE_DAILY_USD_CAP=10
+CLAUDE_CODE_TURN_CAP=15
+CLAUDE_CODE_TIMEOUT_MS=480000
 
-VERTEX_PROJECT_ID=<your-gcp-project-id>  # Used by post-mortem worker too
+VERTEX_PROJECT_ID=<your-gcp-project-id>
+# Pin the Vertex project for the Claude Code CLI subprocess — prevents 403s
+# when gcloud's default project differs from the billed project:
+ANTHROPIC_VERTEX_PROJECT_ID=<your-gcp-project-id>
 ```
 
-Then authenticate gcloud once on the host:
+Authenticate gcloud once on the host:
 
 ```powershell
 gcloud auth application-default login
@@ -218,26 +362,45 @@ The worker reads ADC via `google-auth-library` automatically.
 #### Enable the Critic auditor
 
 ```ini
-CRITIC_DB_URL=postgres://trading:trading@localhost:5432/critic_db
+CRITIC_DB_URL=postgres://trading:trading@localhost:5434/critic_db
 CRITIC_LLM_PROVIDER=disabled             # Start without LLM enrichment
 CRITIC_HEALTH_PORT=9100
+CRITIC_ENABLED=true
 ```
 
 #### Notifications (any/all optional)
 
 ```ini
 WEBHOOK_URL=https://your-endpoint
-WEBHOOK_MIN_GRADE=A                      # Only A+ / A trigger
+WEBHOOK_MIN_GRADE=A
 TELEGRAM_BOT_TOKEN=<bot-token-from-BotFather>
 TELEGRAM_CHAT_ID=<your-chat-id>
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
+NOTIFY_VERBOSE=true                      # Send every armed/mutated event to Telegram
+```
+
+#### Graphiti temporal knowledge graph (optional)
+
+```ini
+GRAPHITI_ENABLED=true
+GRAPHITI_PROJECTOR_URL=http://localhost:8765
+FALKORDB_URL=redis://localhost:6380
+GRAPHITI_LLM_PROVIDER=vertex
+GOOGLE_CLOUD_PROJECT=<your-gcp-project-id>
+GOOGLE_CLOUD_LOCATION=us-central1
+GCLOUD_ADC_DIR=C:/Users/<you>/AppData/Roaming/gcloud
+PROJECTOR_REDIS_URL=redis://host.docker.internal:6379   # when projector runs in Docker
 ```
 
 ### 4c. Complete env reference
 
 The authoritative schema is [trading-agent/src/config/env.ts](trading-agent/src/config/env.ts)
-(Zod-validated at process start). If you're unsure what a variable does,
-read its JSDoc there — every key has one.
+(Zod-validated at process start). If you're unsure what a variable does, read
+its JSDoc there — every key has one.
+
+> **Hot-reload**: most config keys written via the dashboard **Config** tab
+> propagate without a restart (stored in `app_config` + Redis pubsub). Bootstrap
+> keys (`TIMESCALE_URL`, `REDIS_URL`, `NODE_ENV`) still require a restart.
 
 ---
 
@@ -248,23 +411,31 @@ cd e:\ClaudeCode\claude-code-main\trading-agent
 npm run db:migrate
 ```
 
-This applies all 10 SQL files in [trading-agent/src/db/migrations/](trading-agent/src/db/migrations/)
-in order:
+This applies all SQL files in
+[trading-agent/src/db/migrations/](trading-agent/src/db/migrations/) in order:
 
 ```
-001_init.sql                  Core schema: candles (hypertable), analyses, setups, htf_bias_history
-002_decision_graphs.sql       Decision graph trail tables
-003_td_api_keys.sql           TwelveData API key pool (multi-key rotation)
-004_setup_lineage.sql         Versioned setup mutations (audit trail)
-005_setup_postmortems.sql     Post-mortem analysis records
-006_improvement_candidates.sql Improvement-candidate suggestions
-007_agent_script_runs.sql     Agent-generated script execution log
-008_app_config.sql            DB-backed config table + audit log (hot-reload)
-009_symbol_profiles.sql       Symbol-specific profile overrides
-010_be_stop_outcome.sql       Break-even stop outcome enum
+001_init.sql                              Core schema + candles hypertable
+002_decision_graphs.sql                   Decision graph trail tables
+003_td_api_keys.sql                       TwelveData API key pool (multi-key rotation)
+004_setup_lineage.sql                     Versioned setup mutations (audit trail)
+005_setup_postmortems.sql                 Post-mortem analysis records
+006_improvement_candidates.sql            Improvement-candidate suggestions
+007_agent_script_runs.sql                 Agent-generated script execution log
+008_app_config.sql                        DB-backed config table + audit log (hot-reload)
+009_symbol_profiles.sql                   Symbol-specific profile overrides
+010_be_stop_outcome.sql                   Break-even stop outcome enum
+011_backfill_setup_rr.sql                 Backfill risk-reward on legacy setups
+012_setups_cancelled_invariants.sql       Cancelled-setup invariants
+013_setups_close_source.sql               Close-source tracking on setups
+014_improvement_candidates_positive_kinds Positive improvement kinds
+015_setups_entry_risk_distance.sql        Entry risk distance column
 ```
 
 Migrations are idempotent — running twice is safe.
+
+The **dashboard also runs migrations on boot** (`src/dashboard/index.ts`), so
+starting the dashboard after a schema change is sufficient in most cases.
 
 ### Critic-side migrations (only if you enabled the critic)
 
@@ -286,58 +457,60 @@ npm run build
 This runs `tsc` then copies non-TS assets (HTML/JS dashboard files) from
 [trading-agent/src/](trading-agent/src/) to [trading-agent/dist/](trading-agent/dist/).
 
-### 6b. Start the three processes
-
-**Each in its own terminal**, from `e:\ClaudeCode\claude-code-main\trading-agent\`:
-
-#### Terminal 1 — Worker (always required)
+### 6b. Start all processes (recommended)
 
 ```powershell
-node dist/worker/index.js
-# or for dev with auto-reload:
-npx tsx src/worker/index.ts
+cd e:\ClaudeCode\claude-code-main\trading-agent
+.\start-all.ps1
 ```
 
-You should see within 5 seconds:
+This starts worker, dashboard, and critic as background Node processes (logs
+go to `.worker.err.log`, `.dashboard.err.log`, `.critic.err.log`). If
+`GRAPHITI_ENABLED=true`, it also starts the Graphiti projector.
+
+For interactive debugging with live reload:
+
+```powershell
+.\start-all.ps1 -Dev
+# Opens three PowerShell windows running npm run worker:dev / dashboard:dev / critic:dev
+```
+
+Or start individually:
+
+| Script                                     | npm equivalent            | Log file                   |
+| ------------------------------------------ | ------------------------- | -------------------------- |
+| `.\start-worker.ps1`                       | `npm run worker:start`    | `.worker.log`              |
+| `.\start-dashboard.ps1`                    | `npm run dashboard:start` | `.dashboard.log`           |
+| `.\start-critic.ps1`                       | `npm run critic:start`    | `.critic.log`              |
+| `.\graphiti-projector\start-projector.ps1` | Python sidecar            | `graphiti-projector/logs/` |
+
+### 6c. Expected boot output
+
+**Worker** (within ~10 seconds):
 
 ```
 [boot] worker starting symbols=EUR/USD profile=intraday_15min
 [boot] DB pool open
 [boot] Redis connected
-[backfill] EUR/USD 1min: fetched 432 candles
+[backfill] EUR/USD 15min: fetched N candles
 [boot] operator UI listening port=9102
 [scheduler] tick scheduled in 300000ms
 ```
 
-If `[backfill]` reports zero candles, your `TWELVEDATA_API_KEY` is missing
-or wrong — check the worker stderr for the API response.
+If `[backfill]` reports zero candles on all timeframes, your
+`TWELVEDATA_API_KEY` is missing or wrong. A single `1min HTTP 400` on free
+tier is common and non-fatal — other timeframes still backfill.
 
-#### Terminal 2 — Dashboard (always required for UI)
-
-```powershell
-node dist/dashboard/index.js
-# or:
-npx tsx src/dashboard/index.ts
-```
-
-Expect:
+**Dashboard**:
 
 ```
 [dashboard] shell listening port=9103 operator=http://localhost:9102 critic=http://localhost:9101
 ```
 
-Open <http://localhost:9103> in a browser. You should see the Overview tab
-with KPIs and (after the first tick) symbol cards.
+Open http://localhost:9103. The dashboard can also **start/stop/restart** the
+worker and critic from the UI (process supervisor in `src/dashboard/`).
 
-#### Terminal 3 — Critic (optional but recommended)
-
-```powershell
-node dist/critic/index.js
-# or:
-npx tsx src/critic/index.ts
-```
-
-Expect:
+**Critic**:
 
 ```
 [critic] WAL writer ready dir=./.critic/wal
@@ -345,47 +518,48 @@ Expect:
 [critic] triage UI listening port=9101
 ```
 
-### 6c. Wait for the first tick
+### 6d. Wait for the first tick
 
-The worker schedules its first tick `TICK_INTERVAL_MS` after boot (5 min
-by default). To trigger immediately while developing, restart the worker
-or set `TICK_INTERVAL_MS=60000` (1 min) in `.env`.
+The worker schedules its first tick `TICK_INTERVAL_MS` after boot (5 min by
+default in `.env`; the DB overlay may override to 15 min). To trigger sooner
+while developing, restart the worker or lower `TICK_INTERVAL_MS` in the
+dashboard Config tab.
 
-You'll know it ran when:
+You'll know a tick ran when `.worker.err.log` shows:
 
 ```
-[GBP/USD afb023] ▸ tick GBP/USD  run=052540afb023  agent=claude_code  model=gemini-3.1-pro-preview
-[GBP/USD afb023]   |- context built  evidence=22  candles=117  tokens≈5,825  HTF=0/MTF=0/LTF=3
-[GBP/USD afb023]   |- envelope  armed=0  mutations=0  flags=[late_session]
-[GBP/USD afb023]   `- done  turns=1  tools=0  tokens=33,685  cost=$0.1710  ms=18207
+[EUR/USD abc123] ▸ tick EUR/USD  run=...  agent=claude_code  model=gemini-3.1-pro-preview
+[EUR/USD abc123]   |- context built  evidence=22  candles=117  ...
+[EUR/USD abc123]   |- envelope  armed=0  mutations=0  flags=[...]
+[EUR/USD abc123]   `- done  turns=1  tools=0  tokens=...  cost=$...  ms=...
 ```
 
-The dashboard will populate within 2 seconds of the tick completing.
+> Worker writes structured logs to **stderr** (`.worker.err.log`), not stdout.
+> `.worker.log` (stdout) is normally empty.
 
 ---
 
 ## 7. Verify everything is wired
 
-Run these from a third terminal to confirm.
+Run these from a third terminal.
 
 ### Postgres reachable
 
 ```powershell
 $env:PGPASSWORD='trading'
-psql -h localhost -p 5432 -U trading -d trading -c "\dt"
+psql -h localhost -p 5434 -U trading -d trading -c "\dt"
 ```
 
-You should see ~12 tables: `analyses`, `app_config`, `app_config_audit`,
-`candles`, `htf_bias_history`, `improvement_candidates`,
-`setup_lineage`, `setup_postmortems`, `setups`, `symbol_profiles`,
-`td_api_keys`, etc.
+You should see ~15 tables including `analyses`, `app_config`, `candles`,
+`setups`, `setup_postmortems`, `setup_lineage`, etc.
 
 ### Redis reachable
 
+Worker boot log must show `Redis connected`. Or, if `redis-cli` is available:
+
 ```powershell
-docker exec trading-redis redis-cli ping
+redis-cli -h 127.0.0.1 -p 6379 ping
 # PONG
-docker exec trading-redis redis-cli keys "candles:*" | Select-Object -First 5
 ```
 
 ### Dashboard API
@@ -394,16 +568,22 @@ docker exec trading-redis redis-cli keys "candles:*" | Select-Object -First 5
 Invoke-WebRequest http://localhost:9103/api/setups/watchlist | Select -ExpandProperty Content
 ```
 
+### Critic health
+
+```powershell
+Invoke-WebRequest http://localhost:9100/health | Select -ExpandProperty Content
+# {"status":"ok","walReady":true,"criticDbOk":true,...}
+```
+
 ### Worker tick happened
 
 ```powershell
 $env:PGPASSWORD='trading'
-psql -h localhost -p 5432 -U trading -d trading -c `
+psql -h localhost -p 5434 -U trading -d trading -c `
   "SELECT id, symbol, ts, final_verdict FROM analyses ORDER BY id DESC LIMIT 5;"
 ```
 
-If you see rows with timestamps within the last few minutes, the full
-loop is healthy.
+If you see rows with recent timestamps, the full loop is healthy.
 
 ---
 
@@ -417,104 +597,114 @@ npm ci
 npm run dev    # binds 0.0.0.0:3000
 ```
 
-Open <http://localhost:3000>. The web app talks to the dashboard at
-9103 — **make sure step 6b is running** before opening this.
+Open http://localhost:3000. The web app talks to the dashboard at 9103 —
+**make sure step 6 is running** before opening this.
 
 ---
 
 ## 9. (Optional) Graphiti temporal knowledge graph
 
-Only enable after the basic stack is green for at least a day.
+Only enable after the basic stack is green.
 
 ### 9a. Bring up FalkorDB + Python projector
 
+**Native Python** (Windows dev — recommended when worker runs natively):
+
 ```powershell
-cd e:\ClaudeCode\claude-code-main\trading-agent\docker
-docker compose up -d falkordb graphiti-projector
+cd e:\ClaudeCode\claude-code-main\trading-agent\graphiti-projector
+..\start-all.ps1          # starts projector if GRAPHITI_ENABLED=true
+# or directly:
+.\start-projector.ps1     # returns PID; logs in logs/projector.{out,err}.log
+```
+
+**Compose** (projector + FalkorDB together in Podman/Docker):
+
+```powershell
+cd trading-agent\docker
+podman compose up -d falkordb graphiti-projector
 ```
 
 ### 9b. Set env
 
-```ini
-GRAPHITI_ENABLED=true
-GRAPHITI_PROJECTOR_URL=http://localhost:8765
-FALKORDB_URL=redis://localhost:6380
-GRAPHITI_LLM_PROVIDER=gemini_api
-GOOGLE_API_KEY=<your-gemini-api-key>
-LLM_GRAPHITI_DAILY_USD_CAP=5
-```
+See §4b Graphiti block. Restart the worker after enabling.
 
-### 9c. Restart the worker
-
-The worker now writes lineage events to `stream:setup_lineage` and the
-projector consumes them and projects entities into FalkorDB.
-
-Verify:
+### 9c. Verify
 
 ```powershell
 Invoke-WebRequest http://localhost:8765/health
-docker exec trading-falkordb redis-cli GRAPH.QUERY atlas_lineage "MATCH (n) RETURN count(n)"
+# {"ok":true,"graphiti_configured":true}
 ```
 
 ---
 
-## 10. Day-to-day operations
+## 10. (Optional) MT5 broker sidecar
+
+Standalone Python wrapper for MetaTrader 5. Not yet wired into the live order
+flow — see [docs/mt5-integration-design.md](docs/mt5-integration-design.md).
+
+Prerequisites: MT5 terminal running with a demo account logged in.
+
+```powershell
+cd e:\ClaudeCode\claude-code-main\mt5-broker
+.\start-broker.ps1
+Invoke-WebRequest http://127.0.0.1:8770/health
+```
+
+See [mt5-broker/README.md](mt5-broker/README.md) for full configuration.
+
+---
+
+## 11. Day-to-day operations
 
 ### Stop everything cleanly
 
 ```powershell
-# Stop Node processes by PID (find with `Get-Process node`)
-Get-Process node | Where-Object { $_.MainWindowTitle -eq '' } | Stop-Process
+cd e:\ClaudeCode\claude-code-main\trading-agent
+.\stop-all.ps1
 
-# Stop Docker stack
-cd e:\ClaudeCode\claude-code-main\trading-agent\docker
-docker compose down
-# Add -v to also wipe volumes (⚠ DESTROYS all data):
-# docker compose down -v
+# Infra services keep running (Postgres, Memurai/Podman Redis). To stop FalkorDB:
+cd docker
+podman compose stop falkordb
+# or: podman stop trading-falkordb
 ```
 
 ### Start everything (after first-time setup)
 
-```powershell
-# Datastores
-cd e:\ClaudeCode\claude-code-main\trading-agent\docker
-docker compose up -d timescale redis
+See **Quick restart** at the top of this document, or:
 
-# Trading processes
-cd ..
-Start-Process node -ArgumentList 'dist/worker/index.js'    -RedirectStandardOutput .worker.log    -RedirectStandardError .worker.err.log    -WindowStyle Hidden
-Start-Process node -ArgumentList 'dist/critic/index.js'    -RedirectStandardOutput .critic.log    -RedirectStandardError .critic.err.log    -WindowStyle Hidden
-Start-Process node -ArgumentList 'dist/dashboard/index.js' -RedirectStandardOutput .dashboard.log -RedirectStandardError .dashboard.err.log -WindowStyle Hidden
+```powershell
+cd e:\ClaudeCode\claude-code-main\trading-agent
+.\start-all.ps1
 ```
 
 ### Tail logs
 
 ```powershell
 Get-Content e:\ClaudeCode\claude-code-main\trading-agent\.worker.err.log -Tail 30 -Wait
+Get-Content e:\ClaudeCode\claude-code-main\trading-agent\.critic.err.log -Tail 30 -Wait
+Get-Content e:\ClaudeCode\claude-code-main\trading-agent\graphiti-projector\logs\projector.err.log -Tail 30 -Wait
 ```
-
-> Worker writes plain text to **stderr** (the `log.info/warn/error`
-> facility), not stdout. `.worker.log` (stdout) is normally empty.
 
 ### Apply a code change
 
 ```powershell
 cd e:\ClaudeCode\claude-code-main\trading-agent
-npm run build                                        # rebuild dist/
-Get-Process -Id <worker-pid> | Stop-Process -Force   # stop old
-Start-Process node -ArgumentList 'dist/worker/index.js' -RedirectStandardOutput .worker.log -RedirectStandardError .worker.err.log -WindowStyle Hidden
+npm run build
+.\stop-all.ps1
+.\start-all.ps1
 ```
+
+Or use `.\start-all.ps1 -Dev` during active development.
 
 ### Hot-reload config (no restart)
 
-Edit values via the dashboard's **Config** tab (writes to `app_config`
-table, publishes a Redis pubsub event, all subscribers refresh within 2
-seconds). Bootstrap keys (`TIMESCALE_URL`, `REDIS_URL`, `NODE_ENV`)
-require a restart — everything else is hot-swappable.
+Edit values via the dashboard's **Config** tab (writes to `app_config` table,
+publishes a Redis pubsub event, all subscribers refresh within 2 seconds).
+Bootstrap keys (`TIMESCALE_URL`, `REDIS_URL`, `NODE_ENV`) require a restart.
 
 ---
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 ### "TWELVEDATA_API_KEY required" on worker boot
 
@@ -523,128 +713,322 @@ rejects empty values. Set the key in `.env` and restart.
 
 ### Worker starts but no candles ingest
 
-- Check the API key works: `curl "https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=1min&apikey=YOUR_KEY&outputsize=1"`
-- Free tier rate-limit is 8 req/min. If you set `SYMBOLS` to multiple pairs on free tier you'll get throttled.
+- Check the API key: `curl "https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=15min&apikey=YOUR_KEY&outputsize=1"`
+- Free tier rate-limit is 8 req/min. Multiple symbols on free tier get throttled.
+- A lone `1min HTTP 400` on backfill is common on free tier; other TFs still work.
 
-### `connect ECONNREFUSED 127.0.0.1:5432` (worker, critic, or migrate)
+### `connect ECONNREFUSED 127.0.0.1:5432` (or 5434)
 
-Postgres isn't running. `docker compose ps` and confirm `trading-timescale`
-is `Up (healthy)`. If Docker is fine, check `TIMESCALE_URL` in `.env` matches
-the host port mapped by compose (default `5432`). The earlier sessions in
-this repo ran Postgres on **5434** — that's a local override; the compose
-file ships **5432**.
+Postgres isn't running, or `.env` points at the wrong port.
+
+```powershell
+Get-Service postgresql*
+netstat -ano | findstr ":5432 :5434"
+```
+
+On this machine: Postgres **18** listens on **5434**; an unrelated Postgres 16
+instance occupies **5432**. Match `TIMESCALE_URL` / `CRITIC_DB_URL` in `.env`.
+
+Docker path: `docker compose ps` and confirm `trading-timescale` is
+`Up (healthy)` on port 5432.
+
+### `connect ECONNREFUSED 127.0.0.1:6379`
+
+Memurai/Redis isn't running:
+
+```powershell
+Get-Service Memurai
+Start-Service Memurai
+```
 
 ### Dashboard shows "0 active setups" but ticks are happening
 
-Open the **Active Watchlist** tab. If empty there too, the agent is
-returning `armed=0` due to a breaker (look for `flags=[late_session,...]`
-in worker log) or RR-floor rejection (search worker log for
-`rr_below_threshold` or `no_valid_rr`). This is correct behaviour during
-quiet sessions.
+Open the **Active Watchlist** tab. If empty there too, the agent is returning
+`armed=0` due to a breaker (look for `flags=[late_session,...]` in worker log)
+or RR-floor rejection (search for `rr_below_threshold` or `no_valid_rr`). This
+is correct behaviour during quiet sessions.
 
 ### `Cannot find module 'dist/worker/main.js'`
 
-The entry file is `dist/worker/index.js` (not `main.js`). Make sure you
-ran `npm run build` and check `dist/worker/index.js` exists.
+The entry file is `dist/worker/index.js` (not `main.js`). Run `npm run build`
+and confirm `dist/worker/index.js` exists.
 
 ### Critic sidecar can't write WAL
 
-Permissions on `./.critic/wal/`. Either delete the directory and let the
-process recreate it, or `mkdir -p .critic/wal` and re-run.
+Permissions on `./.critic/wal/`. Delete the directory and let the process
+recreate it, or `mkdir .critic\wal` and re-run.
 
-### LLM agent always returns `armed=0` and the message says `no_valid_rr`
+### LLM agent returns `403` from Vertex
 
-The RR-floor + adaptive-floor system (R7/R8 in this repo) is refusing
-sub-floor geometry. Check `bundle.structuralRrCeiling` in the worker log
-— if it's < 1.30 the regime genuinely has no viable trades. If it's ≥ 1.30
-the agent is being over-cautious; check `MIN_RR` in `.env` (default 2.0)
-and the session-phase multiplier in [sessionClassifier.ts](trading-agent/src/worker/sessionClassifier.ts).
+Pin the billed GCP project in `.env`:
+
+```ini
+ANTHROPIC_VERTEX_PROJECT_ID=<your-gcp-project-id>
+VERTEX_PROJECT_ID=<your-gcp-project-id>
+```
+
+Then `gcloud auth application-default login` and restart the worker.
+
+### LLM agent always returns `armed=0` and `no_valid_rr`
+
+The RR-floor system is refusing sub-floor geometry. Check `MIN_RR` in the
+dashboard Config tab (default 2.0) and session-phase multipliers in
+[sessionClassifier.ts](trading-agent/src/worker/sessionClassifier.ts).
 
 ### Dashboard at 9103 is unreachable
 
-Check the dashboard process is running (Terminal 2 in step 6b). The
-default port is 9103; override with `DASHBOARD_PORT=9999 node dist/dashboard/index.js`.
+Check the dashboard process: `netstat -ano | findstr ":9103"`. Restart with
+`.\start-dashboard.ps1` or override port:
+`$env:DASHBOARD_PORT=9999; npm run dashboard:start`.
+
+### Graphiti `/health` times out
+
+The projector takes ~15–30 s to index on first boot. Check
+`graphiti-projector/logs/projector.err.log`. Confirm FalkorDB is listening on
+6380 and `GOOGLE_CLOUD_PROJECT` / ADC are set for Vertex mode.
+
+### Podman / compose command not found (Windows)
+
+This host uses **Podman 5.x** with a WSL machine (`podman machine start`).
+Install Podman Desktop or the Podman CLI and ensure `podman` is on PATH.
+FalkorDB only needs `podman start trading-falkordb` after a reboot if the
+container exists but is stopped. The core trading loop (Path A) does not
+require Podman unless `GRAPHITI_ENABLED=true`.
 
 ---
 
-## 12. Project layout reference
+## 13. Project layout reference
 
 ```
 e:\ClaudeCode\claude-code-main\
-├── package.json                # Root: Claude Code CLI bundle (Bun)
+├── package.json                # Root: Claude Code CLI bundle
+├── .venv/                      # Python venv (Graphiti + MT5 sidecars)
 ├── trading-agent/              # ⭐ The trading system itself
-│   ├── package.json            # Node scripts: worker:start, critic:start, dashboard:start, db:migrate
+│   ├── package.json            # npm scripts: worker:start, db:migrate, etc.
 │   ├── .env.example            # Copy → .env
+│   ├── start-all.ps1           # ⮕ One-command stack start (Windows)
+│   ├── stop-all.ps1            # ⮕ Stop worker/dashboard/critic/graphiti
+│   ├── start-worker.ps1        # Individual process starters
+│   ├── start-dashboard.ps1
+│   ├── start-critic.ps1
 │   ├── docker/
-│   │   ├── docker-compose.yml  # timescale, redis, worker, critic, falkordb, graphiti-projector
-│   │   ├── Dockerfile.worker   # Built image for worker + critic
-│   │   └── ...
+│   │   └── docker-compose.yml  # timescale, redis, falkordb, graphiti-projector
 │   ├── src/
-│   │   ├── worker/             # Tick loop, scheduler, persistence
-│   │   │   ├── index.ts        # ⮕ Worker entry (runs on 9102)
-│   │   │   ├── tick.ts         # Per-symbol per-tick orchestrator
-│   │   │   ├── agentSetupPersistence.ts  # RR-floor, R3/R4 mutations, R8 sizing
-│   │   │   ├── rrSupport.ts    # adaptiveMinRr, computeRrCeilingByZone, etc.
-│   │   │   └── sessionClassifier.ts      # ny_main / london_open / closed / etc.
-│   │   ├── critic/             # Audit sidecar (own DB)
-│   │   │   └── index.ts        # ⮕ Critic entry (health on 9100, UI on 9101)
-│   │   ├── dashboard/
-│   │   │   └── index.ts        # ⮕ Dashboard entry (port 9103)
-│   │   ├── agent/              # LLM agent integration
-│   │   │   ├── prompts/atlas.system.v2.ts  # System prompt (rules 1-20)
-│   │   │   ├── context/initialBundle.ts    # Bundle the LLM sees
-│   │   │   └── runnerTypes.ts  # Spawns Claude Code CLI
-│   │   ├── config/env.ts       # ⭐ Zod schema — every env var has a JSDoc here
-│   │   ├── db/
-│   │   │   ├── migrations/     # 001-010.sql
-│   │   │   └── cli/migrate.ts  # `npm run db:migrate`
-│   │   ├── ingest/             # TwelveData client + backfill
-│   │   ├── profiles/           # intraday_15min etc.
-│   │   └── prompts/tradingAgent.user.ts  # Shared types (EvidenceRef etc.)
-│   └── graphiti-projector/     # Python sidecar (Dockerized)
+│   │   ├── worker/index.ts     # ⮕ Worker entry (operator UI on :9102)
+│   │   ├── critic/index.ts     # ⮕ Critic entry (health :9100, triage :9101)
+│   │   ├── dashboard/index.ts  # ⮕ Dashboard entry (port :9103)
+│   │   ├── agent/prompts/atlas.system.v3.ts  # Atlas system prompt
+│   │   ├── config/env.ts       # ⮕ Zod schema — every env var documented here
+│   │   └── db/migrations/      # 001–015.sql
+│   └── graphiti-projector/     # Python sidecar (native or Docker)
 ├── web/                        # Optional Next.js UI on port 3000
-│   └── package.json
-├── mcp-server/                 # Standalone MCP server (independent)
-├── docker/                     # Root-level Dockerfile for the Claude Code CLI bundle
+├── mt5-broker/                 # Optional MT5 Python sidecar on port 8770
 ├── docs/                       # Architecture & deep-dive notes
-├── agent-scripts/              # Per-tick scratch dirs created by the LLM
+├── graphify-out/               # Graphify codebase KG (graph.json, GRAPH_REPORT.md)
+├── .graphifyignore             # Graphify scan exclusions
+├── scripts/build-graphify.ps1  # Build / rebuild the repo knowledge graph
 └── SETUP.md                    # ⮕ This file
 ```
 
 ---
 
-## 13. What you should expect after a day of running
+## 14. What you should expect after a day of running
 
-- `analyses` table: ~288 rows per symbol per day (one per tick).
-- `setups` table: highly variable — 0 to 50 per day depending on regime
-  and `MIN_RR`. Sub-floor proposals are rejected and logged in the Redis
+- `analyses` table: ~96 rows per symbol per day at 15-min ticks (288 at 5-min).
+- `setups` table: highly variable — 0 to 50 per day depending on regime and
+  `MIN_RR`. Sub-floor proposals are rejected and logged in the Redis
   `setup_rejections:recent` ring buffer, not persisted.
 - `setup_postmortems` table: one row per closed setup, populated by the
-  post-mortem worker (Gemini Flash, ~$0.005 per analysis, capped at $5/day
-  by `LLM_POSTMORTEM_DAILY_USD_CAP`).
-- Disk: ~50 MB/day in Postgres for a 3-symbol watchlist (mostly
-  `candles` hypertable). TimescaleDB will auto-compress chunks older
-  than 7 days.
+  post-mortem worker (Gemini, capped by `LLM_POSTMORTEM_DAILY_USD_CAP`).
+- Disk: ~50 MB/day in Postgres for a 3-symbol watchlist (mostly `candles`
+  hypertable). TimescaleDB auto-compresses chunks older than 7 days.
 
 ---
 
-## 14. Where to go next
+## 15. Where to go next
 
-- **Strategy tuning**: edit [trading-agent/src/profiles/](trading-agent/src/profiles/)
-  for new presets, [trading-agent/src/agent/prompts/atlas.system.v2.ts](trading-agent/src/agent/prompts/atlas.system.v2.ts)
+- **Strategy tuning**: [trading-agent/src/profiles/](trading-agent/src/profiles/)
+  for presets, [trading-agent/src/agent/prompts/atlas.system.v3.ts](trading-agent/src/agent/prompts/atlas.system.v3.ts)
   for prompt rules.
-- **New symbols**: add to `SYMBOLS` env var. Free TwelveData tier is one
-  symbol; `Free Watchlist` paid tier supports up to 8.
-- **New gates**: see [trading-agent/src/worker/agentSetupPersistence.ts](trading-agent/src/worker/agentSetupPersistence.ts)
-  for the existing RR-floor / stop-too-tight / entry-too-far / direction-conflict
-  guardrails as templates.
-- **Integration tests**: see [integration-tests.ps1](integration-tests.ps1)
-  and the `integration-test-*.txt` series in the root for the existing
-  end-to-end test plan.
+- **New symbols**: add to `SYMBOLS` env var or the dashboard Config tab. Free
+  TwelveData tier is one symbol; paid tier supports more.
+- **New gates**: see [trading-agent/src/worker/agentSetupPersistence.ts](trading-agent/src/worker/agentSetupPersistence.ts).
+- **Integration tests**: [integration-tests.ps1](integration-tests.ps1) and
+  `trading-agent/tests/` for unit/integration coverage.
 
 ---
 
-**Last verified**: 2026-05-15 against the source at this commit. If a
+## 16. Graphify — codebase knowledge graph (AI context)
+
+> **Not the same as Graphiti.** Graphiti (§9) is the *runtime* temporal graph
+> for setup lineage in FalkorDB. **Graphify** is a *static map of the repo*
+> (code + DB schema) so Cursor/agents can `graphify query "..."` instead of
+> re-reading the whole tree every session.
+>
+> Upstream: [safishamsi/graphify](https://github.com/safishamsi/graphify) · PyPI
+> package **`graphifyy`** (CLI command: `graphify`).
+
+### What you get
+
+After a build, `graphify-out/` at the repo root contains:
+
+| File | Purpose |
+| ---- | ------- |
+| `graph.json` | Full graph — query from CLI or MCP |
+| `GRAPH_REPORT.md` | Architecture summary, communities, suggested questions |
+| `graph.html` | Interactive browser viz (skipped when graph >5000 nodes) |
+
+This repo’s graph (~19k nodes) includes **TypeScript/Python source** across
+`trading-agent/`, `src/`, `web/`, `mcp-server/`, `mt5-broker/`, plus a live
+**Postgres schema** introspection from `trading-agent` DB tables.
+
+### One-time install
+
+```powershell
+# CLI (recommended)
+uv tool install "graphifyy[sql,postgres,mcp,gemini]"
+
+# Register Cursor + project skill + git hooks
+cd e:\ClaudeCode\claude-code-main
+graphify install --project
+graphify cursor install --project
+graphify hook install
+```
+
+This writes:
+
+- `.cursor/rules/graphify.mdc` — always-on Cursor rule (query graph first)
+- `.claude/skills/graphify/` — `/graphify` skill for Claude Code
+- `.git/hooks/post-commit` — AST-only incremental update after commits
+
+Ensure `%USERPROFILE%\.local\bin` is on PATH (uv tool install adds it).
+
+### Build the graph (first time or full rebuild)
+
+```powershell
+cd e:\ClaudeCode\claude-code-main
+.\scripts\build-graphify.ps1
+```
+
+The script extracts each major source tree, merges partial graphs, introspects
+Postgres on `:5434`, and writes `graphify-out/GRAPH_REPORT.md`. Takes ~5 min
+on this repo. Requires Postgres up (see §3A).
+
+**Include markdown docs** (optional, needs an LLM for semantic extraction):
+
+Graphify **0.8.36 does not yet ship `--backend vertex`** (tracked upstream as
+[safishamsi/graphify#974](https://github.com/safishamsi/graphify/issues/974)).
+Your existing **Vertex / gcloud ADC** setup (used by the trading agent) is
+**not** picked up automatically by headless `graphify extract` today.
+
+You have three practical options:
+
+**Option A — Cursor / Claude Code (uses your existing agent model, recommended)**
+
+In chat, run the Graphify skill (no separate API key):
+
+```
+/graphify . --update
+```
+
+Or ask the agent to rebuild docs after you edit markdown. Semantic extraction
+uses whatever model your IDE session is already configured for (including
+Gemini-on-Vertex in Claude Code).
+
+**Option B — Gemini Developer API key (headless / CI)**
+
+Create a key at [Google AI Studio](https://aistudio.google.com/apikey) (separate
+from Vertex IAM, but can bill the same GCP project):
+
+```powershell
+$env:GOOGLE_API_KEY = "<your-gemini-api-key>"   # or GEMINI_API_KEY
+# Edit .graphifyignore — remove or comment out the **/*.md block
+.\scripts\build-graphify.ps1 -WithDocs
+```
+
+**Option C — wait for native Vertex backend**
+
+When Graphify releases `--backend vertex`, the command will look like:
+
+```powershell
+$env:GOOGLE_CLOUD_PROJECT = "<your-gcp-project-id>"
+$env:GOOGLE_CLOUD_LOCATION = "us-central1"
+gcloud auth application-default login
+graphify extract . --backend vertex --update
+```
+
+Until then, Option A or B is required for markdown in the graph.
+
+### Day-to-day: query instead of grepping
+
+```powershell
+cd e:\ClaudeCode\claude-code-main
+graphify query "how does lifecycleSweeper call agentSetupReevaluator?"
+graphify path "tick" "persistArmedSetups"
+graphify explain "listActiveWatchlist"
+```
+
+In **Cursor**, the rule in `.cursor/rules/graphify.mdc` tells the agent to
+run these before reading raw files. You can also type `/graphify .` in Claude
+Code to rebuild interactively.
+
+### Update after code changes
+
+```powershell
+# Fast AST-only refresh (no LLM cost) — also runs automatically on git commit
+# if you ran `graphify hook install`
+graphify update .
+
+# Or full rebuild via the project script
+.\scripts\build-graphify.ps1
+```
+
+Check freshness: `GRAPH_REPORT.md` header shows the git commit the graph was
+built from. Compare with `git rev-parse HEAD`.
+
+### Optional: MCP server for Cursor
+
+Expose the graph as an MCP tool (stdio):
+
+```powershell
+python -m graphify.serve graphify-out/graph.json
+```
+
+Or HTTP for a shared team endpoint:
+
+```powershell
+python -m graphify.serve graphify-out/graph.json --transport http --port 8080
+```
+
+### Team / git
+
+Commit these (already configured):
+
+- `graphify-out/graph.json`
+- `graphify-out/GRAPH_REPORT.md`
+- `.graphifyignore`
+- `.cursor/rules/graphify.mdc`
+- `.claude/skills/graphify/` (optional but recommended)
+- `scripts/build-graphify.ps1`
+
+Do **not** commit: `graphify-out/cost.json`, `graphify-out/cache/` (in
+`.gitignore`).
+
+### Troubleshooting
+
+| Problem | Fix |
+| ------- | --- |
+| `graphify: command not found` | `uv tool install graphifyy` and add `~\.local\bin` to PATH |
+| `no LLM API key` on `graphify extract .` | Use `.\scripts\build-graphify.ps1` (code-only), or set `GOOGLE_API_KEY` |
+| Graph stale vs `HEAD` | `graphify update .` or `.\scripts\build-graphify.ps1` |
+| No `graph.html` | Normal above 5000 nodes — use `graphify query` or MCP instead |
+| Postgres nodes missing | Ensure DB on `:5434` is up before running build script |
+
+---
+
+**Last verified**: 2026-06-10 on Windows 11 with Postgres 18 (:5434), Memurai
+(:6379), Podman (`trading-falkordb`), native Node processes, Graphiti
+projector (:8765), and Graphify 0.8.36 (`graphify-out/` ~19k nodes). If a
 default value here disagrees with [trading-agent/src/config/env.ts](trading-agent/src/config/env.ts)
 or [trading-agent/docker/docker-compose.yml](trading-agent/docker/docker-compose.yml),
 trust the source — and please open a PR fixing this doc.
