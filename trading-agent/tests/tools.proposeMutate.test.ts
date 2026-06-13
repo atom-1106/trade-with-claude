@@ -27,6 +27,19 @@ import type {
   SetupSummary,
 } from "../src/db/queries.js";
 
+// Hermetic gate-shape (2026-06-05): proposeSetup/mutateSetup read
+// `readToolGateShape` DIRECTLY (it is not an injectable dep), and
+// `getRedis()` connects to the REAL Redis. On a machine where the live
+// worker — or a prior tick test in the same fork — has populated the
+// `tool_gate_shape:<symbol>` key, that ambient spot/atr would feed the P7
+// entry-distance gate and flip these tool-wiring tests to `entry_too_far`.
+// Force it null so the unit tests stay deterministic regardless of ambient
+// Redis; gate-shape integration is covered by the worker/gateChain suites.
+vi.mock("../src/worker/gateShapeContext.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/worker/gateShapeContext.js")>();
+  return { ...actual, readToolGateShape: async () => null };
+});
+
 function baseProposeArgs(over: Partial<Parameters<typeof proposeSetup>[0]> = {}) {
   return {
     symbol: "EUR/USD",
@@ -35,7 +48,11 @@ function baseProposeArgs(over: Partial<Parameters<typeof proposeSetup>[0]> = {})
     stopLoss: 1.1000,
     takeProfit: 1.1150,
     riskRewardR: 2,
-    rationale: "4H demand reclaim after liquidity sweep.",
+    rationale: "4H demand reclaim after liquidity sweep below LOD; OB tap at 1.1050 with 4R to HOD.",
+    // I-D (2026-06-03 forensic): proposeSetup now requires ≥1 evidence id.
+    evidenceIds: ["z_demand_4h", "lp_lod_sweep"],
+    // 2026-06-06 two-sided evidence gate (REQUIRE_CONTRA_EVIDENCE default on).
+    contradictingEvidence: "Unswept sellside lp_2 ~15p below entry could magnet price through the stop; outweighed by 4h demand reclaim + sweep + bullish MSS.",
     expiresAt: "2099-01-01T00:00:00.000Z",
     ...over,
   };
@@ -186,6 +203,106 @@ describe("proposeSetup", () => {
     if (!r.ok) return;
     expect(r.clientSetupId).toBe("atlas-xyz");
   });
+
+  // II-H (2026-06-03 last-30 forensic, F21/F22) ─────────────────────────
+  describe("rationale structural validator", () => {
+    it("rejects rationale below 20 chars (revisable)", async () => {
+      withMockedDeps();
+      const r = await proposeSetup(baseProposeArgs({ rationale: "test" }));
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.reason).toBe("invalid_input");
+      expect(r.terminal).toBe(false);
+      expect(r.detail).toMatch(/rationale_too_thin/);
+      expect(r.context).toMatchObject({ length: 4, minLength: 20 });
+    });
+
+    it("rejects rationale below 3 distinct word-tokens even when long enough", async () => {
+      withMockedDeps();
+      // 24 chars but only 1 distinct token after deduplication.
+      const r = await proposeSetup(baseProposeArgs({ rationale: "test test test test test" }));
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.reason).toBe("invalid_input");
+      expect(r.detail).toMatch(/below_min_distinct_tokens/);
+      expect(r.context).toMatchObject({ distinctTokens: 1 });
+    });
+
+    it("accepts a real rationale ≥20 chars and ≥3 distinct tokens", async () => {
+      withMockedDeps();
+      const r = await proposeSetup(baseProposeArgs({ rationale: "Long limit at OB low after sweep of LOD" }));
+      expect(r.ok).toBe(true);
+    });
+  });
+
+  // I-D (2026-06-03 last-30 forensic, F5) ──────────────────────────────
+  describe("evidenceIds requirement", () => {
+    it("rejects empty evidenceIds (revisable)", async () => {
+      withMockedDeps();
+      const r = await proposeSetup(baseProposeArgs({ evidenceIds: [] }));
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.reason).toBe("invalid_input");
+      expect(r.terminal).toBe(false);
+      expect(r.detail).toMatch(/evidence_missing/);
+    });
+
+    it("rejects missing evidenceIds (revisable)", async () => {
+      withMockedDeps();
+      const args = baseProposeArgs();
+      // Force the field undefined to simulate a non-Zod-validated call site.
+      const argsNoEvidence = { ...args, evidenceIds: undefined as unknown as string[] };
+      const r = await proposeSetup(argsNoEvidence);
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.reason).toBe("invalid_input");
+      expect(r.detail).toMatch(/evidence_missing/);
+    });
+
+    it("accepts when at least one evidence id is provided", async () => {
+      withMockedDeps();
+      const r = await proposeSetup(baseProposeArgs({ evidenceIds: ["z_1"] }));
+      expect(r.ok).toBe(true);
+    });
+  });
+
+  // 2026-06-06 two-sided evidence (conviction) gate ─────────────────────
+  describe("contradictingEvidence requirement", () => {
+    const prev = process.env.REQUIRE_CONTRA_EVIDENCE;
+    afterEach(() => {
+      if (prev === undefined) delete process.env.REQUIRE_CONTRA_EVIDENCE;
+      else process.env.REQUIRE_CONTRA_EVIDENCE = prev;
+    });
+
+    it("rejects (non-terminal) when contradictingEvidence is missing", async () => {
+      withMockedDeps();
+      const args = baseProposeArgs();
+      delete (args as { contradictingEvidence?: string }).contradictingEvidence;
+      const r = await proposeSetup(args);
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.reason).toBe("invalid_input");
+      expect(r.terminal).toBe(false);
+      expect(r.detail).toMatch(/contradicting_evidence_missing/);
+    });
+
+    it("rejects when contradictingEvidence is too thin (<3 tokens)", async () => {
+      withMockedDeps();
+      const r = await proposeSetup(baseProposeArgs({ contradictingEvidence: "none" }));
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.detail).toMatch(/contradicting_evidence_missing/);
+    });
+
+    it("passes the gate when REQUIRE_CONTRA_EVIDENCE=false", async () => {
+      withMockedDeps();
+      process.env.REQUIRE_CONTRA_EVIDENCE = "false";
+      const args = baseProposeArgs();
+      delete (args as { contradictingEvidence?: string }).contradictingEvidence;
+      const r = await proposeSetup(args);
+      expect(r.ok).toBe(true);
+    });
+  });
 });
 
 function summary(over: Partial<SetupSummary> = {}): SetupSummary {
@@ -203,11 +320,11 @@ describe("mutateSetup", () => {
     const m = withMockedDeps({
       getSetupSummary: vi.fn().mockResolvedValue(summary()),
     });
-    const r = await mutateSetup({ targetId: "42", action: "cancel", reason: "structure_broken" });
+    const r = await mutateSetup({ targetId: "42", action: "cancel", reason: "structure broken: M5 close beyond invalidation level" });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.setupId).toBe(42);
-    expect(r.context).toMatchObject({ action: "cancel", reason: "structure_broken" });
+    expect(r.context).toMatchObject({ action: "cancel", reason: "structure broken: M5 close beyond invalidation level" });
     expect(m.appendSetupLineage).toHaveBeenCalledTimes(1);
     expect(m.appendSetupLineage.mock.calls[0]![0].eventKind).toBe("cancelled");
     expect(m.publish).toHaveBeenCalledTimes(1);
@@ -220,7 +337,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "tighten_stop_after_bos",
+      reason: "tighten stop after BOS reclaim of 1.0850 swing",
       patch: { stopLoss: 1.095 },
       trailAnchorTf: "5m",
     });
@@ -244,7 +361,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "tighten_stop_to_bos",
+      reason: "tighten stop to BOS swing low after retest",
       patch: { stopLoss: 1.095 }, // tighten: risk 0.005 → rr = 0.02/0.005 = 4
     });
     expect(r.ok).toBe(true);
@@ -261,7 +378,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "stretch_target_to_htf",
+      reason: "stretch target to HTF FVG after acceptance",
       patch: { takeProfit: 1.115 }, // reward 0.015, risk 0.01 → rr 1.5
     });
     expect(r.ok).toBe(true);
@@ -277,7 +394,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "trail_to_breakeven",
+      reason: "trail SL to breakeven after MFE 1R reached",
       patch: { stopLoss: 1.10 }, // exactly at entry
     });
     expect(r.ok).toBe(true);
@@ -298,7 +415,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "avoid_stop_too_tight",
+      reason: "widen stop to clear OB low; original SL too tight",
       patch: { stopLoss: 1.085 }, // long: 1.085 < baseline 1.09 → widens risk
     });
     expect(r.ok).toBe(false);
@@ -320,7 +437,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "widen_to_clear_swing_high",
+      reason: "widen stop to clear swing high after 1m sweep",
       // long entry=1.10, original stop=1.09; widen to 1.085 → risk 0.015,
       // reward 0.02 → rr 1.33. Re-gate is skipped (patch lacks all four
       // entry/stop/target/rr; only stopLoss provided), so this is accepted
@@ -387,7 +504,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "tighten",
+      reason: "tighten stop closer to BOS after acceptance",
       patch: { stopLoss: 1.095 },
     });
     // Tool still returns ok so the lineage audit trail is recorded; the
@@ -404,7 +521,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "widen_stop_post_news",
+      reason: "widen stop after NFP volatility expansion",
       // baseline RR=2; patch drops it to 1.0 → below default test MIN_RR=1.5.
       patch: { riskRewardR: 1.0 },
     });
@@ -428,7 +545,7 @@ describe("mutateSetup", () => {
     const r = await mutateSetup({
       targetId: "42",
       action: "update",
-      reason: "stretch_target_to_htf_high",
+      reason: "stretch target to HTF range high after acceptance",
       // baseline RR=2; patch keeps RR=2.5 → above MIN_RR=1.5.
       patch: { takeProfit: 1.125, riskRewardR: 2.5 },
     });
@@ -444,7 +561,7 @@ describe("mutateSetup", () => {
     withMockedDeps({
       getSetupSummary: vi.fn().mockResolvedValue(summary({ status: "closed" })),
     });
-    const r = await mutateSetup({ targetId: "42", action: "cancel", reason: "n/a" });
+    const r = await mutateSetup({ targetId: "42", action: "cancel", reason: "setup status closed; not mutable" });
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.reason).toBe("setup_not_mutable");
@@ -456,7 +573,7 @@ describe("mutateSetup", () => {
     withMockedDeps({
       getSetupSummary: vi.fn().mockResolvedValue(null),
     });
-    const r = await mutateSetup({ targetId: "999", action: "cancel", reason: "n/a" });
+    const r = await mutateSetup({ targetId: "999", action: "cancel", reason: "setup not found smoke test fixture" });
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.reason).toBe("setup_not_found");
@@ -467,7 +584,7 @@ describe("mutateSetup", () => {
     withMockedDeps({
       getSetupSummary: vi.fn().mockResolvedValue(summary()),
     });
-    const r = await mutateSetup({ targetId: "42", action: "update", reason: "n/a" });
+    const r = await mutateSetup({ targetId: "42", action: "update", reason: "missing patch payload smoke test" });
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.reason).toBe("invalid_input");
@@ -475,7 +592,7 @@ describe("mutateSetup", () => {
 
   it("rejects non-numeric targetId", async () => {
     withMockedDeps();
-    const r = await mutateSetup({ targetId: "not-a-number", action: "cancel", reason: "n/a" });
+    const r = await mutateSetup({ targetId: "not-a-number", action: "cancel", reason: "invalid targetId smoke test fixture" });
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.reason).toBe("invalid_input");
@@ -577,7 +694,7 @@ describe("mutateSetup", () => {
       recordEarlyCancelOutcome,
       getCandleTail,
     });
-    const r = await mutateSetup({ targetId: "42", action: "cancel", reason: "regime shifted" });
+    const r = await mutateSetup({ targetId: "42", action: "cancel", reason: "regime shifted to range; setup premise no longer valid" });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(recordEarlyCancelOutcome).not.toHaveBeenCalled();

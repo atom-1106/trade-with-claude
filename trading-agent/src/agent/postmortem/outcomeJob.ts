@@ -306,6 +306,18 @@ function tsMs(c: OHLC): number {
   return Date.parse(c.timestamp);
 }
 
+/**
+ * Parse a numeric exit-management knob from env with a default. Positive
+ * by default; pass `allowZero` for knobs where 0 is a valid value (e.g.
+ * a pure break-even lock). Lets the trail / partial policy be tuned per
+ * deployment without a redeploy.
+ */
+function trailEnvR(name: string, dflt: number, allowZero = false): number {
+  const raw = Number(process.env[name]);
+  if (!Number.isFinite(raw)) return dflt;
+  return allowZero ? (raw >= 0 ? raw : dflt) : (raw > 0 ? raw : dflt);
+}
+
 export async function detectOutcomes(
   input: DetectOutcomesInput,
 ): Promise<DetectOutcomesResult> {
@@ -426,57 +438,161 @@ export async function detectOutcomes(
             ? originalRiskRaw
             : null;
 
-      // I2 (2026-05-30 forensic) — auto_trail_be_plus. Atlas's prompt
-      // tells the LLM to lock-in MFE at >= 1R but the 30-setup forensic
-      // showed it rarely does. This deterministic rail forces SL → entry
-      // ± 0.3R when peak favourable excursion since trigger reaches
-      // 1.5R AND the live stop has not already been trailed past that
-      // mark. Disabled when env flag is set, when applyStopUpdate dep is
-      // missing, when the row already has `slLocked` true, or when we
-      // can't compute a denominator.
-      if (
-        deps.applyStopUpdate
-        && process.env.GATE_DISABLE_AUTO_TRAIL !== "true"
-        && row.direction
+      // ── Exit management: ratcheting trail + partial scale-out ──────────
+      // (2026-06-06 redesign — replaces the flat "entry+0.3R freeze" that
+      // engaged at 1.5R, never ratcheted, and capped multi-R runners at
+      // +0.3R. Forensic: #659 ran +6.21R MFE but booked +0.30R; #663
+      // +3.18R→+0.30R; #631 +2.09R→+0.30R. A desk trader banks a portion
+      // at an intermediate level and trails the runner behind price,
+      // ratcheting the lock UP as MFE grows — never freezing it. Outcome
+      // accounting only: the MT5 broker is not wired to this flow (exits
+      // are price-derived), so the partial just records banked R and the
+      // final exit R is blended. All knobs are env-tunable; defaults below.
+      //   AUTO_TRAIL_ENGAGE_R        (1.5)  mfeR floor before we touch SL
+      //   AUTO_TRAIL_TARGET_FRACTION (0.5)  far-target setups wait 0.5×target
+      //   AUTO_TRAIL_GIVEBACK_R      (1.5)  pullback room: lock = mfeR−this
+      //   AUTO_TRAIL_BE_LOCK_R       (0.0)  floor lock once engaged (pure BE)
+      //   AUTO_TRAIL_MAX_LOCK_FRACTION (0.9) cap lock at 0.9×target (clears TP)
+      //   PARTIAL_TP_ENABLE          (on)   bank a fraction at an intermediate R
+      //   PARTIAL_TP_AT_R            (1.5)  desired partial level in R
+      //   PARTIAL_TP_LEVEL_FRACTION  (0.6)  cap partial level at 0.6×target
+      //   PARTIAL_TP_FRACTION        (0.5)  fraction of position to bank
+      const haveR = !!row.direction
         && typeof row.entry === "number" && Number.isFinite(row.entry)
         && typeof row.stop === "number" && Number.isFinite(row.stop)
-        && originalRisk != null && originalRisk > 0
-        && (payload as { slLocked?: unknown }).slLocked !== true
-      ) {
+        && originalRisk != null && originalRisk > 0;
+      // Peak favourable excursion (R), carrying the running max from payload
+      // so it survives across the incremental per-sweep windows.
+      let mfeR = (() => {
+        const carried = (payload as { mfeR?: unknown }).mfeR;
+        return typeof carried === "number" && Number.isFinite(carried) ? carried : 0;
+      })();
+      // Partial scale-out state (persists across sweeps). Read here so the
+      // final-exit R-blend below also sees a partial booked THIS pass.
+      let partialFraction = (() => {
+        const f = (payload as { partialFraction?: unknown }).partialFraction;
+        return typeof f === "number" && Number.isFinite(f) && f > 0 && f < 1 ? f : 0;
+      })();
+      let partialBookedR = (() => {
+        const b = (payload as { partialBookedR?: unknown }).partialBookedR;
+        return typeof b === "number" && Number.isFinite(b) ? b : 0;
+      })();
+      if (haveR) {
         const dirSign = row.direction === "long" ? 1 : -1;
+        const entry = row.entry as number;
+        const risk = originalRisk as number;
         let bestFavourableR = 0;
         for (const c of candidates) {
-          const fav = row.direction === "long"
-            ? Number(c.high) - row.entry
-            : row.entry - Number(c.low);
+          const fav = row.direction === "long" ? Number(c.high) - entry : entry - Number(c.low);
           if (Number.isFinite(fav)) {
-            const favR = fav / originalRisk;
+            const favR = fav / risk;
             if (favR > bestFavourableR) bestFavourableR = favR;
           }
         }
-        const carriedMfeR = (payload as { mfeR?: unknown }).mfeR;
-        const mfeR = typeof carriedMfeR === "number" && Number.isFinite(carriedMfeR)
-          ? Math.max(carriedMfeR, bestFavourableR)
-          : bestFavourableR;
-        if (mfeR >= 1.5) {
-          const targetStop = row.entry + dirSign * 0.3 * originalRisk;
-          // Only move if the new stop is STRICTLY tighter than current
-          // (long: targetStop > row.stop; short: targetStop < row.stop).
-          const tighter = row.direction === "long"
-            ? targetStop > row.stop
-            : targetStop < row.stop;
-          if (tighter) {
-            const previousStop = row.stop;
-            try {
-              await deps.applyStopUpdate(row.id, targetStop, {
+        mfeR = Math.max(mfeR, bestFavourableR);
+        const plannedTargetR = (typeof row.target === "number" && Number.isFinite(row.target))
+          ? Math.abs((row.target as number) - entry) / risk : null;
+
+        // ── 1. Ratcheting trail ──────────────────────────────────────────
+        if (deps.applyStopUpdate && process.env.GATE_DISABLE_AUTO_TRAIL !== "true") {
+          const engageFloorR = trailEnvR("AUTO_TRAIL_ENGAGE_R", 1.5);
+          const targetFraction = trailEnvR("AUTO_TRAIL_TARGET_FRACTION", 0.5);
+          const givebackR = trailEnvR("AUTO_TRAIL_GIVEBACK_R", 1.5);
+          const beLockR = trailEnvR("AUTO_TRAIL_BE_LOCK_R", 0.0, true);
+          const maxLockFraction = trailEnvR("AUTO_TRAIL_MAX_LOCK_FRACTION", 0.9);
+          const engageThreshold = (plannedTargetR != null && plannedTargetR > 0)
+            ? Math.max(engageFloorR, targetFraction * plannedTargetR)
+            : engageFloorR;
+          if (mfeR >= engageThreshold) {
+            // Lock a GROWING fraction of MFE: floor at beLockR (default pure
+            // break-even) and ratchet up toward mfeR − givebackR as the trade
+            // runs. Cap just inside the target so the trailed stop can never
+            // sit on or through the TP level.
+            let lockR = Math.max(beLockR, mfeR - givebackR);
+            if (plannedTargetR != null && plannedTargetR > 0) {
+              lockR = Math.min(lockR, plannedTargetR * maxLockFraction);
+            }
+            const newStop = entry + dirSign * lockR * risk;
+            // Monotonic: only ever move the stop tighter (toward profit).
+            const tighter = row.direction === "long"
+              ? newStop > (row.stop as number)
+              : newStop < (row.stop as number);
+            if (tighter) {
+              const previousStop = row.stop as number;
+              const trailPatch = {
                 slLocked: true,
                 beTrailedAt: new Date().toISOString(),
                 autoTrailBePlusFromMfeR: mfeR,
                 autoTrailPreviousStop: previousStop,
+                autoTrailLockR: lockR,
                 mfeR,
+              };
+              try {
+                await deps.applyStopUpdate(row.id, newStop, trailPatch);
+                // Mutate the in-memory row so the evaluateOutcome pass below
+                // uses the new stop AND sees slLocked — a same-sweep touch of
+                // the ratcheted stop must classify as be_stop (positive), not
+                // sl_hit. (The DB is already patched atomically above.)
+                (row as { stop: number }).stop = newStop;
+                Object.assign(payload, trailPatch);
+                (row as { payload: Record<string, unknown> }).payload = payload;
+                void appendSetupLineage({
+                  setupId: row.id,
+                  eventKind: "updated",
+                  runId: input.runId,
+                  source: "outcome_job",
+                  payload: {
+                    symbol: row.symbol,
+                    reason: "auto_trail_be_plus",
+                    mode: "ratchet",
+                    mfeR,
+                    lockR,
+                    givebackR,
+                    engageThreshold,
+                    plannedTargetR,
+                    previousStop,
+                    newStop,
+                    entry,
+                    originalRisk: risk,
+                    direction: row.direction,
+                  },
+                });
+              } catch (err) {
+                log.warn("detectOutcomes: auto_trail ratchet failed", {
+                  symbol: row.symbol,
+                  setupId: row.id,
+                  error: (err as Error).message,
+                });
+              }
+            }
+          }
+        }
+
+        // ── 2. Partial scale-out (bank a portion, let the runner go) ──────
+        // Books a fraction of the position the FIRST time MFE reaches an
+        // intermediate level (capped inside the target); the remainder rides
+        // the trail to TP. The final-exit R below blends:
+        //   blendedR = partialBookedR + (1 − fraction) × runnerR
+        if (
+          deps.patchPayload
+          && process.env.PARTIAL_TP_ENABLE !== "false"
+          && partialFraction === 0
+          && plannedTargetR != null && plannedTargetR > 0
+        ) {
+          const desiredAtR = trailEnvR("PARTIAL_TP_AT_R", 1.5);
+          const levelFraction = trailEnvR("PARTIAL_TP_LEVEL_FRACTION", 0.6);
+          const fraction = Math.min(0.9, trailEnvR("PARTIAL_TP_FRACTION", 0.5));
+          const partialAtR = Math.min(desiredAtR, plannedTargetR * levelFraction);
+          if (partialAtR >= 0.5 && mfeR >= partialAtR) {
+            partialFraction = fraction;
+            partialBookedR = fraction * partialAtR;
+            try {
+              await deps.patchPayload(row.id, {
+                partialFraction,
+                partialBookedR,
+                partialAtR,
+                partialBookedTs: new Date().toISOString(),
               });
-              // Mutate in-memory row so evaluateOutcome below uses new stop.
-              (row as { stop: number }).stop = targetStop;
               void appendSetupLineage({
                 setupId: row.id,
                 eventKind: "updated",
@@ -484,17 +600,17 @@ export async function detectOutcomes(
                 source: "outcome_job",
                 payload: {
                   symbol: row.symbol,
-                  reason: "auto_trail_be_plus",
+                  reason: "partial_take",
+                  partialAtR,
+                  partialFraction,
+                  partialBookedR,
                   mfeR,
-                  previousStop,
-                  newStop: targetStop,
-                  entry: row.entry,
-                  originalRisk,
+                  plannedTargetR,
                   direction: row.direction,
                 },
               });
             } catch (err) {
-              log.warn("detectOutcomes: auto_trail_be_plus failed", {
+              log.warn("detectOutcomes: partial_take failed", {
                 symbol: row.symbol,
                 setupId: row.id,
                 error: (err as Error).message,
@@ -519,11 +635,18 @@ export async function detectOutcomes(
       }
 
       const exitTs = new Date(firedAt.timestamp);
+      // Blend partial scale-out into realised R: the banked fraction locked
+      // `partialBookedR` earlier; the runner fraction exits at this candle.
+      // With no partial (partialFraction===0) this is exactly firedOutcome.realizedR.
+      const runnerR = firedOutcome.realizedR;
+      const blendedR = (runnerR != null && partialFraction > 0)
+        ? partialBookedR + (1 - partialFraction) * runnerR
+        : runnerR;
       await deps.recordOutcome(row.id, {
         outcome: firedOutcome.outcome,
         exitPrice: firedOutcome.exitPrice,
         exitTs,
-        realizedR: firedOutcome.realizedR,
+        realizedR: blendedR,
         // B3: tp_hit → organic TP; sl_hit + be_stop both ride the SL
         // pathway (be_stop is a trailed-to-BE SL touch, still "organic"
         // from a price-discovery perspective). Other outcomes
@@ -552,7 +675,10 @@ export async function detectOutcomes(
           outcome: firedOutcome.outcome,
           exitPrice: firedOutcome.exitPrice,
           exitTs: exitTs.toISOString(),
-          realizedR: firedOutcome.realizedR,
+          realizedR: blendedR,
+          runnerR,
+          partialFraction,
+          partialBookedR,
           candleTs: firedAt.timestamp,
           entry: row.entry,
           stop: row.stop,
@@ -573,7 +699,7 @@ export async function detectOutcomes(
         setupId: row.id,
         outcome: firedOutcome.outcome,
         exitPrice: firedOutcome.exitPrice,
-        realizedR: firedOutcome.realizedR,
+        realizedR: blendedR,
       });
     } catch (err) {
       log.warn("detectOutcomes: row failed", {

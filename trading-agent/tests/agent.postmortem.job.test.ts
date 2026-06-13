@@ -105,6 +105,11 @@ interface BuildDepsOpts {
   capUsd?: number;
   listThrows?: Error;
   llmThrows?: Error;
+  /** I-C (2026-06-03 trigger-anchored MFE/MAE): inject a candle stream
+   *  for the post-mortem deterministic compute path. Tests assert which
+   *  window (trigger vs arm) was used by inspecting the symbol+start
+   *  arguments via the spy. */
+  fetchCandlesBetween?: PostmortemDeps["fetchCandlesBetween"];
 }
 
 function buildDeps(opts: BuildDepsOpts = {}): { deps: PostmortemDeps; insertSpy: ReturnType<typeof vi.fn>; recordSpend: ReturnType<typeof vi.fn> } {
@@ -134,6 +139,7 @@ function buildDeps(opts: BuildDepsOpts = {}): { deps: PostmortemDeps; insertSpy:
     budget: () => ({ spentUsdToday: spent, capUsd: opts.capUsd ?? 5, today }),
     recordSpend,
     now: () => new Date("2026-05-02T12:00:00Z"),
+    fetchCandlesBetween: opts.fetchCandlesBetween,
   };
   return { deps, insertSpy, recordSpend };
 }
@@ -322,5 +328,138 @@ describe("runPostmortemBatch", () => {
     expect(r.written).toBe(0);
     expect(r.skipped).toEqual([{ setupId: 22, reason: "already_present" }]);
     expect(calls).toHaveLength(0);
+  });
+
+  // ── I-C (2026-06-03 last-30 forensic, F12/F18) ──
+  // The post-mortem MFE/MAE/hold-minutes window must anchor to the
+  // *trigger* time when the setup actually filled. Pre-fix, scanning
+  // started at setup.ts (arm time), capturing favourable excursion the
+  // trade never had after entry — e.g. #595 reported mfe=7.42R while
+  // the live trade peaked at +1.1R. The lineage payload must record
+  // which window was used so the critic / dashboards can filter
+  // pre-fix postmortems out of analysis.
+  describe("trigger-anchored MFE/MAE windowing (I-C)", () => {
+    it("uses payload.triggeredAt as window start when present + sensible", async () => {
+      const { calls } = installLineageSpy();
+      const fetchSpy = vi.fn<NonNullable<PostmortemDeps["fetchCandlesBetween"]>>(async () => [
+        { high: 1.105, low: 1.099 },
+        { high: 1.108, low: 1.102 },
+      ]);
+      const setup = closedSetup({
+        id: 911,
+        ts: "2026-05-01T09:00:00.000Z",        // armed
+        exit_ts: "2026-05-01T11:30:00.000Z",   // closed
+        payload: { triggeredAt: "2026-05-01T10:00:00.000Z" },
+      });
+      const { deps } = buildDeps({ candidates: [setup], fetchCandlesBetween: fetchSpy });
+      _setPostmortemDeps(deps);
+
+      const r = await runPostmortemBatch({});
+      await new Promise((res) => setImmediate(res));
+
+      expect(r.written).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [, startArg, endArg] = fetchSpy.mock.calls[0]!;
+      expect((startArg as Date).toISOString()).toBe("2026-05-01T10:00:00.000Z");
+      expect((endArg as Date).toISOString()).toBe("2026-05-01T11:30:00.000Z");
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.payload).toMatchObject({
+        mfe_mae_window: "from_trigger",
+        mfe_mae_source: "computed",
+        hold_minutes_source: "computed",
+      });
+    });
+
+    it("falls back to arm time when triggeredAt is missing (never filled)", async () => {
+      const { calls } = installLineageSpy();
+      const fetchSpy = vi.fn<NonNullable<PostmortemDeps["fetchCandlesBetween"]>>(async () => [{ high: 1.105, low: 1.099 }]);
+      const setup = closedSetup({
+        id: 912,
+        ts: "2026-05-01T09:00:00.000Z",
+        exit_ts: "2026-05-01T11:30:00.000Z",
+        payload: { atlas: true },              // no triggeredAt
+      });
+      const { deps } = buildDeps({ candidates: [setup], fetchCandlesBetween: fetchSpy });
+      _setPostmortemDeps(deps);
+
+      await runPostmortemBatch({});
+      await new Promise((res) => setImmediate(res));
+
+      const [, startArg] = fetchSpy.mock.calls[0]!;
+      expect((startArg as Date).toISOString()).toBe("2026-05-01T09:00:00.000Z");
+      expect(calls[0]?.payload).toMatchObject({ mfe_mae_window: "from_arm" });
+    });
+
+    it("falls back to arm time when triggeredAt is out-of-bounds (sanity)", async () => {
+      // triggeredAt earlier than arm shouldn't happen but if it does we
+      // refuse to trust it and stay arm-anchored — defensive guard.
+      const { calls } = installLineageSpy();
+      const fetchSpy = vi.fn<NonNullable<PostmortemDeps["fetchCandlesBetween"]>>(async () => [{ high: 1.105, low: 1.099 }]);
+      const setup = closedSetup({
+        id: 913,
+        ts: "2026-05-01T10:00:00.000Z",
+        exit_ts: "2026-05-01T11:00:00.000Z",
+        payload: { triggeredAt: "2026-05-01T08:00:00.000Z" }, // before arm
+      });
+      const { deps } = buildDeps({ candidates: [setup], fetchCandlesBetween: fetchSpy });
+      _setPostmortemDeps(deps);
+
+      await runPostmortemBatch({});
+      await new Promise((res) => setImmediate(res));
+
+      const [, startArg] = fetchSpy.mock.calls[0]!;
+      expect((startArg as Date).toISOString()).toBe("2026-05-01T10:00:00.000Z");
+      expect(calls[0]?.payload).toMatchObject({ mfe_mae_window: "from_arm" });
+    });
+
+    it("computes hold_minutes deterministically from window, overrides LLM", async () => {
+      // LLM envelope claims holdMinutes=60, but the real window is
+      // 90 minutes (10:00 → 11:30). Computed value must win and be
+      // tagged hold_minutes_source=computed.
+      const { deps, insertSpy } = buildDeps({
+        candidates: [closedSetup({
+          id: 914,
+          ts: "2026-05-01T09:00:00.000Z",
+          exit_ts: "2026-05-01T11:30:00.000Z",
+          payload: { triggeredAt: "2026-05-01T10:00:00.000Z" },
+        })],
+        fetchCandlesBetween: async () => [{ high: 1.105, low: 1.099 }],
+      });
+      installLineageSpy();
+      _setPostmortemDeps(deps);
+
+      await runPostmortemBatch({});
+      await new Promise((res) => setImmediate(res));
+
+      expect(insertSpy).toHaveBeenCalledWith(expect.objectContaining({
+        setup_id: 914,
+        hold_minutes: 90,    // computed from trigger→exit, NOT the LLM's 60
+      }));
+    });
+
+    it("leaves LLM mfe/mae/hold values when fetchCandlesBetween is not wired", async () => {
+      // No candle source → no compute path → lineage carries source=llm
+      // and window=unknown. Guards against false-positive "computed"
+      // labels in environments where the deterministic feed is offline.
+      const { calls } = installLineageSpy();
+      const { deps, insertSpy } = buildDeps({
+        candidates: [closedSetup({ id: 915 })],
+        // fetchCandlesBetween intentionally omitted
+      });
+      _setPostmortemDeps(deps);
+
+      await runPostmortemBatch({});
+      await new Promise((res) => setImmediate(res));
+
+      expect(insertSpy).toHaveBeenCalledWith(expect.objectContaining({
+        mfe: 3.2, mae: -0.4, hold_minutes: 60,    // straight from validEnvelopeJson
+      }));
+      expect(calls[0]?.payload).toMatchObject({
+        mfe_mae_window: "unknown",
+        mfe_mae_source: "llm",
+        hold_minutes_source: "llm",
+      });
+    });
   });
 });

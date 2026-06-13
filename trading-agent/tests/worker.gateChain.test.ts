@@ -430,10 +430,13 @@ describe("runGateChain — operational floors (non-terminal)", () => {
     expect(r.ok).toBe(true);
   });
 
-  // T6 (2026-05-20, tightened 2026-06-01): target-runaway guard on pullback side.
-  it("rejects entry_too_far target_runaway when |entry-spot| > |spot-tp|", () => {
+  // T6 (2026-05-20, tightened 2026-06-01, re-tightened 2026-06-03 I-A):
+  // target-runaway guard on pullback side. Limit is now
+  // min(plannedReward=|entry-tp|, spotTp=|spot-tp|).
+  it("rejects entry_too_far target_runaway when |entry-spot| > min(plannedReward, |spot-tp|)", () => {
     // short pullback: spot 1.1640, entry 1.16502 (above), tp 1.16371.
-    // |entry-spot|=0.00102; |spot-tp|=0.00029; 0.00102 > 0.00029 → reject.
+    // |entry-spot|=0.00102; |spot-tp|=0.00029; plannedReward=0.00131
+    // limit=min(0.00131,0.00029)=0.00029; 0.00102>0.00029 → reject.
     // Stop wide enough that the basic pullback caps pass
     // (stopDist=0.00073, 2*stopDist=0.00146 > 0.00102).
     const r = runGateChain(
@@ -446,12 +449,38 @@ describe("runGateChain — operational floors (non-terminal)", () => {
       expect(r.terminal).toBe(false);
       expect(r.context.side).toBe("target_runaway");
       expect(r.context.tpDistance).toBeCloseTo(0.00029, 6);
+      expect(r.context.which).toBe("spot-tp");
+    }
+  });
+
+  it("I-A: rejects when plannedReward < |spot-tp| and entry-spot exceeds plannedReward", () => {
+    // I-A propose-time geometry note (2026-06-03): with entry/tp/spot
+    // collinear and spot inside the [tp, entry] band, plannedReward is
+    // never the binding constraint — distance > plannedReward implies
+    // distance > spotTp too, which old T6 already caught. The genuine
+    // I-A win is the per-tick watchdog in agentSetupReevaluator (see
+    // worker.agentSetupReevaluator.test.ts entry_drift_invalidated). Here
+    // we only assert that the new T6 reports `which` correctly when both
+    // constraints fire, so postmortems can distinguish the two cases.
+    // Use a case where spot has overshot tp (short pullback): entry=1.100,
+    // tp=1.099, spot=1.094. plannedReward=0.001, spotTp=0.005,
+    // distance=0.006. limit=min(0.001,0.005)=0.001 → reject `plannedReward`.
+    const r = runGateChain(
+      baseArmed({ direction: "short", entry: 1.100, stopLoss: 1.105, takeProfit: 1.099, riskRewardR: 0.2, gateOp: "update_in_profit" } as Partial<Parameters<typeof baseArmed>[0]>),
+      baseCtx({ spot: 1.094, atr1m: 0.005, gateOp: "update_in_profit" }),
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe("entry_too_far");
+      expect(r.context.which).toBe("plannedReward");
+      expect(r.context.limit).toBeCloseTo(0.001, 6);
     }
   });
 
   it("accepts pullback when target_runaway ratio is well within 1.0×", () => {
     // long pullback: spot=1.100, entry=1.0995 (below), tp=1.103.
-    // |entry-spot|=0.0005; |spot-tp|=0.003; ratio=0.17 — well within 1.5.
+    // |entry-spot|=0.0005; plannedReward=0.0035; |spot-tp|=0.003;
+    // limit=min(0.0035,0.003)=0.003. 0.0005 < 0.003 → accept.
     const r = runGateChain(
       baseArmed({ direction: "long", entry: 1.0995, stopLoss: 1.0985, takeProfit: 1.103, riskRewardR: 3.5 }),
       baseCtx({ spot: 1.100, atr1m: 0.0005 }),

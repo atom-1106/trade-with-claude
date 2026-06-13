@@ -292,14 +292,44 @@ export async function runPostmortemBatch(
       // between entry (setup.ts) and exit (setup.exit_ts). Overrides the
       // LLM estimate when candles are available; falls back to env.mfe/mae
       // when compute returns null (no candles / missing fields).
+      //
+      // I-C (2026-06-03 last-30 forensic, F12/F18): when the setup was
+      // triggered, scan from `payload.triggeredAt` rather than `setup.ts`.
+      // Pre-fix the LLM saw e.g. mfe=7.42R for #595 because the m1 sweep
+      // started 90 min before the limit filled, capturing favorable
+      // excursion that the trade NEVER had after entry. Same fix applies
+      // to `holdMinutes`: compute from trigger→exit (or arm→exit when
+      // never triggered) instead of trusting the LLM's value, which
+      // anchored to arm. `mfeMaeWindow` is persisted in lineage so the
+      // dashboard / critic can label which window was used.
       let resolvedMfe = env.mfe;
       let resolvedMae = env.mae;
+      let resolvedHoldMinutes = env.holdMinutes;
       let mfeMaeSource: "computed" | "llm" | "none" = env.mfe != null || env.mae != null ? "llm" : "none";
+      let holdSource: "computed" | "llm" | "none" = env.holdMinutes != null ? "llm" : "none";
       let mfeMaeSkippedReason: string | null = null;
+      let mfeMaeWindow: "from_trigger" | "from_arm" | "unknown" = "unknown";
       try {
         if (deps.fetchCandlesBetween && setup.exit_ts) {
-          const startMs = Date.parse(setup.ts);
+          const armMs = Date.parse(setup.ts);
+          const triggeredAtRaw = setup.payload != null
+            && typeof setup.payload === "object"
+            && typeof (setup.payload as Record<string, unknown>).triggeredAt === "string"
+              ? ((setup.payload as Record<string, unknown>).triggeredAt as string)
+              : null;
+          const triggeredMs = triggeredAtRaw ? Date.parse(triggeredAtRaw) : NaN;
+          // Use trigger time when present and sensible (>= arm time, <= exit time);
+          // otherwise fall back to arm time. Setups that were never triggered
+          // (cancelled / expired) have no triggeredAt and stay arm-anchored —
+          // which is the correct semantic since they never had a fill.
           const endMs = Date.parse(setup.exit_ts);
+          const useTrigger = Number.isFinite(triggeredMs)
+            && Number.isFinite(armMs)
+            && Number.isFinite(endMs)
+            && triggeredMs >= armMs
+            && triggeredMs <= endMs;
+          const startMs = useTrigger ? triggeredMs : armMs;
+          mfeMaeWindow = useTrigger ? "from_trigger" : "from_arm";
           if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
             const candles = await deps.fetchCandlesBetween(
               setup.symbol,
@@ -323,6 +353,18 @@ export async function runPostmortemBatch(
             } else {
               mfeMaeSkippedReason = computed.skippedReason;
             }
+            // Hold-minutes computed from the same window. Always overrides
+            // the LLM value when we have valid timestamps — the LLM has
+            // historically anchored to arm even when trigger was hours
+            // later (#595 reported 14m hold for a 95m armed trade).
+            const holdMinutesComputed = Math.max(
+              0,
+              Math.round((endMs - startMs) / 60_000),
+            );
+            if (Number.isFinite(holdMinutesComputed)) {
+              resolvedHoldMinutes = holdMinutesComputed;
+              holdSource = "computed";
+            }
           } else {
             mfeMaeSkippedReason = "invalid_window";
           }
@@ -339,7 +381,7 @@ export async function runPostmortemBatch(
         setup_id: setup.id,
         outcome: env.outcome,
         realized_r: env.realizedR,
-        hold_minutes: env.holdMinutes,
+        hold_minutes: resolvedHoldMinutes,
         mfe: resolvedMfe,
         mae: resolvedMae,
         mistakes: env.mistakes,
@@ -366,8 +408,11 @@ export async function runPostmortemBatch(
         setupId: setup.id,
         mfeMaeSource,
         mfeMaeSkippedReason,
+        mfeMaeWindow,
+        holdSource,
         mfe: resolvedMfe,
         mae: resolvedMae,
+        holdMinutes: resolvedHoldMinutes,
       });
 
       void appendSetupLineage({
@@ -387,6 +432,15 @@ export async function runPostmortemBatch(
           schema_gaps_count: env.schemaGaps.length,
           generated_by_model: cfg.LLM_POSTMORTEM_MODEL,
           prompt_version: POSTMORTEM_PROMPT_VERSION,
+          // I-C (2026-06-03 last-30 forensic): traceability for
+          // mfe/mae/hold_minutes provenance. `from_trigger` means the
+          // window started at payload.triggeredAt (operationally correct
+          // for filled trades); `from_arm` means the window started at
+          // setup.ts (correct only for never-triggered setups). Critic
+          // uses these to filter postmortems that pre-date the fix.
+          mfe_mae_window: mfeMaeWindow,
+          mfe_mae_source: mfeMaeSource,
+          hold_minutes_source: holdSource,
           // P2-2 (2026-05-14): pipe the counterfactual narrative through
           // lineage so the graphiti projector spins it off as a text
           // episode. Result: future Atlas runs can semantically retrieve

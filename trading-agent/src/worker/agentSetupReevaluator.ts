@@ -447,6 +447,114 @@ export async function reevaluateAtlasSetups(
         }
       }
 
+      // I-A drift watchdog (2026-06-03, last-30 forensic) — armed-only.
+      // T6 in gateChain only runs at propose-time / mutate-time. F15
+      // (#616/#609/#606/#603/#598, ≈+12.6R missed) showed setups that
+      // passed T6 at arm but became target_runaway as spot drifted toward
+      // TP without ever filling the entry. We re-apply the same geometric
+      // rule on every armed-not-triggered tick using the latest candle's
+      // close as spot proxy:
+      //   distance      = |entry - spot|
+      //   plannedReward = |entry - target|
+      //   spotTp        = |spot  - target|
+      //   limit         = min(plannedReward, spotTp)
+      //   distance > limit ⇒ auto-cancel as `entry_drift_invalidated`.
+      // Skipped when target/entry/spot is missing or degenerate, when a
+      // trigger fired this sweep (firedAt set), or when the setup is
+      // already older than the staleness gate (which has already had its
+      // chance and uses different semantics).
+      if (!firedAt) {
+        const targetForDrift = typeof row.target === "number" && Number.isFinite(row.target)
+          ? row.target
+          : (typeof payload.takeProfit === "number" && Number.isFinite(payload.takeProfit)
+            ? payload.takeProfit as number
+            : null);
+        const lastCandle = sweep[sweep.length - 1];
+        const spotProxy = lastCandle && Number.isFinite(lastCandle.close)
+          ? lastCandle.close
+          : null;
+        if (targetForDrift != null && spotProxy != null && targetForDrift !== entryPrice) {
+          const distance = Math.abs(entryPrice - spotProxy);
+          const plannedReward = Math.abs(entryPrice - targetForDrift);
+          const spotTp = Math.abs(spotProxy - targetForDrift);
+          const geometricDriftLimit = (spotTp > 0 && plannedReward > 0)
+            ? Math.min(plannedReward, spotTp)
+            : Math.max(spotTp, plannedReward);
+          // F-1/F-8 (2026-06-05 fix-effectiveness) — volatility floor on
+          // the drift-cancel. The pure geometric limit over-cancels
+          // low-volatility range fades: in a squeeze the planned reward is
+          // small, so a resting order oscillating within ~1 ATR of its
+          // entry trips this watchdog and is killed before it can fill
+          // (the ~-10R/wk #644/#646/#648/#651/#658 USD/JPY squeeze-fade
+          // cluster). An experienced trader leaves a resting limit alone
+          // while price chops around it and only pulls it once price has
+          // genuinely run toward target. Require the drift to exceed BOTH
+          // the geometric limit AND a noise floor (default 1.5x ltfAtr,
+          // matching the staleness gate) before cancelling. Re-arming the
+          // setup at the new structure is the agent's job (prompt rule).
+          const driftAtrFloorMult = Number(process.env.DRIFT_CANCEL_ATR_FLOOR_MULT) > 0
+            ? Number(process.env.DRIFT_CANCEL_ATR_FLOOR_MULT)
+            : 1.5;
+          const driftAtrFloor = (ltfAtrPersisted != null && ltfAtrPersisted > 0)
+            ? driftAtrFloorMult * ltfAtrPersisted
+            : 0;
+          const driftLimit = Math.max(geometricDriftLimit, driftAtrFloor);
+          if (driftLimit > 0 && distance > driftLimit) {
+            const which = plannedReward < spotTp ? "plannedReward" : "spot-tp";
+            await deps.patchPayload(row.id, {
+              expired: true,
+              expiredAt: now.toISOString(),
+              expiredRunId: input.runId,
+              lastReevalTs: lastSweepTs,
+              cancelReason: "entry_drift_invalidated",
+              driftDistance: distance,
+              driftLimit,
+              driftWhich: which,
+            });
+            void appendSetupLineage({
+              setupId: row.id,
+              eventKind: "cancelled",
+              runId: input.runId,
+              source: "reevaluator",
+              payload: {
+                symbol: row.symbol,
+                clientSetupId,
+                cancelledAt: now.toISOString(),
+                cancelReason: "entry_drift_invalidated",
+                entry: entryPrice,
+                target: targetForDrift,
+                spot: spotProxy,
+                distance,
+                limit: driftLimit,
+                plannedReward,
+                spotTp,
+                which,
+                ageMinutes: Math.round(ageMs / 60_000),
+              },
+            });
+            try {
+              await deps.publish(channels.setups, {
+                kind: "expired",
+                source: "llm_agent",
+                id: row.id,
+                clientSetupId,
+                symbol: row.symbol,
+                expiredAt: now.toISOString(),
+                cancelReason: "entry_drift_invalidated",
+              });
+            } catch (pubErr) {
+              log.warn("reevaluateAtlasSetups: publish drift-cancel failed", {
+                symbol: input.symbol,
+                setupId: row.id,
+                error: (pubErr as Error).message,
+              });
+            }
+            result.expired.push({ setupId: row.id, clientSetupId, kind: "expired" });
+            continue;
+          }
+        }
+      }
+
       if (firedAt) {
         await deps.patchPayload(row.id, {
           triggered: true,

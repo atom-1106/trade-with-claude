@@ -24,6 +24,11 @@ describe("worker/notifier", () => {
     delete process.env.TELEGRAM_BOT_TOKEN;
     delete process.env.TELEGRAM_CHAT_ID;
     delete process.env.DISCORD_WEBHOOK_URL;
+    // Hermeticity (2026-06-05): a dev shell running the live agent has
+    // NOTIFY_VERBOSE=true exported, which flips these non-verbose tests
+    // into the HTML verbose pipeline ('HTML' vs 'Markdown' parse_mode).
+    // The dedicated verbose describe sets it explicitly, so clear it here.
+    delete process.env.NOTIFY_VERBOSE;
     _resetConfig();
     subscribed = null;
     handler = null;

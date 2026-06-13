@@ -107,8 +107,10 @@ const ArmedSetup = z.object({
   riskRewardR: z.number().finite().positive(),
   /** Setup auto-cancels at this ISO timestamp if entry is never touched. */
   expiresAt: z.string().datetime(),
-  /** Concise rationale ≤ 280 chars. Cite evidence ids from the bundle. */
-  rationale: z.string().min(1).max(280),
+  /** Concise rationale ≥20 chars, ≤ 280. Cite evidence ids from the bundle.
+   *  II-H (2026-06-03 forensic): floor bumped from min(1) to min(20) after
+   *  one-word/dummy rationales ("test", "ok") armed real risk in #597. */
+  rationale: z.string().min(20).max(280),
   /** Position sizing — lots, units, or contracts depending on instrument. */
   sizeHint: z.number().finite().positive().optional(),
 });
@@ -127,7 +129,8 @@ const SetupMutation = z.object({
       expiresAt: z.string().datetime().optional(),
     })
     .optional(),
-  reason: z.string().min(1).max(280),
+  /** II-H (2026-06-03 forensic): min(20) — was min(1). */
+  reason: z.string().min(20).max(280),
 });
 export type SetupMutation = z.infer<typeof SetupMutation>;
 
@@ -138,7 +141,8 @@ const ImmediateAction = z.object({
   stopLoss: z.number().finite().positive(),
   takeProfit: z.number().finite().positive(),
   riskRewardR: z.number().finite().positive(),
-  rationale: z.string().min(1).max(280),
+  /** II-H: min(20) for the same reason ArmedSetup.rationale was bumped. */
+  rationale: z.string().min(20).max(280),
   sizeHint: z.number().finite().positive().optional(),
 });
 export type ImmediateAction = z.infer<typeof ImmediateAction>;

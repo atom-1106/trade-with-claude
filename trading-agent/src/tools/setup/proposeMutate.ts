@@ -184,6 +184,59 @@ function getDeps(): ProposeMutateDeps {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// Rationale / reason validator (II-H, 2026-06-03 last-30 forensic)
+//
+// Forensic motivation: setup #597 was armed with rationale `"test"` and
+// cancelled in 3 seconds; #595 (and several earlier) carried single-word
+// reasons like `"cancel"` or `"fix"` that left no audit trail. The Zod
+// schema's `min(1)` was accepting these.
+//
+// Design constraints:
+//   • NO keyword whitelist. Vocabulary differs across desks (sweep,
+//     reclaim, mitigation, OB tap, displacement, …) and a hard list
+//     would reject genuine compact rationales.
+//   • Structural rule only: a rationale must be ≥3 distinct word-tokens
+//     of length ≥2. Catches "test" (1 token), "ok ok ok" (1 distinct),
+//     "tbd" (1), "long entry" (2). Lets through any 3-word phrase that
+//     bothers to differentiate its tokens.
+//   • Surfaced as `invalid_input, terminal:false` so the model can
+//     re-propose with a real rationale rather than being hard-blocked.
+//
+// Exported for unit tests + reuse by the mutateSetup `reason` validator.
+// ─────────────────────────────────────────────────────────────────────────
+
+export function isRationaleStructurallyValid(
+  rationale: string | null | undefined,
+): { ok: true } | { ok: false; reason: string; context: Record<string, unknown> } {
+  if (typeof rationale !== "string") {
+    return { ok: false, reason: "not_a_string", context: { type: typeof rationale } };
+  }
+  const trimmed = rationale.trim();
+  if (trimmed.length < 20) {
+    return {
+      ok: false,
+      reason: "below_min_length",
+      context: { length: trimmed.length, minLength: 20 },
+    };
+  }
+  // Distinct word tokens (case-folded) of length ≥ 2. Punctuation and
+  // single-character tokens (like "a", ".", "-") don't count.
+  const tokens = trimmed
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 2);
+  const distinct = new Set(tokens);
+  if (distinct.size < 3) {
+    return {
+      ok: false,
+      reason: "below_min_distinct_tokens",
+      context: { distinctTokens: distinct.size, minDistinct: 3 },
+    };
+  }
+  return { ok: true };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // Input types
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -203,6 +256,13 @@ export interface ProposeSetupArgs {
   premiseVerb?: string;
   confluenceCount?: number;
   evidenceIds?: string[];
+  /** Two-sided evidence (2026-06-06): the strongest factor(s) arguing
+   *  AGAINST this trade — opposing liquidity, conflicting HTF/MTF bias,
+   *  momentum against, an unswept pool in the path, a nearby level that
+   *  caps the target, etc. Required to arm when REQUIRE_CONTRA_EVIDENCE !==
+   *  "false" so the agent commits only after weighing the other side.
+   *  Captured in lineage/payload for conviction forensics. */
+  contradictingEvidence?: string;
   /** When true, the LLM has reviewed and overridden the htf_ambiguous flag
    *  (e.g. with extra confluence). Mirrors the envelope's `event_window_ok`
    *  pattern. Default false ⇒ the flag still rejects. */
@@ -308,6 +368,68 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
       context: { args },
     }, { toolName: "M8_ProposeSetup", symbol: args.symbol, analysisId: args.analysisId ?? null, runId: args.runId });
   }
+
+  // II-H (2026-06-03 last-30 forensic, F21/F22): rationale sanity.
+  // The Zod tool schema enforces min(20)/max(280) at registration time
+  // but defence-in-depth here so direct callers (tests, scripts) can't
+  // bypass. The check is structural, not keyword-based: ≥ 3 distinct
+  // word-tokens of length ≥ 2. Catches "test" (1 token), "long entry"
+  // (2), "ok ok ok" (1 distinct), "tbd", etc. without overfitting to
+  // specific vocabulary.
+  const rationaleCheck = isRationaleStructurallyValid(args.rationale);
+  if (!rationaleCheck.ok) {
+    return recordToolRejection({
+      ok: false,
+      reason: "invalid_input",
+      terminal: false,
+      detail: `rationale_too_thin: ${rationaleCheck.reason}; rationales must describe the setup (price, structure, or mechanism). Got: ${JSON.stringify(args.rationale ?? "")}`,
+      context: { rationale: args.rationale, ...rationaleCheck.context },
+      suggestion: "Rewrite the rationale to cite at least one zone/level/sweep/imbalance with numeric context (e.g. 'Long limit at 1.0850 OB low after sweep of 1.0840 LOD; target 4h FVG fill at 1.0890').",
+    }, { toolName: "M8_ProposeSetup", symbol: args.symbol, analysisId: args.analysisId ?? null, runId: args.runId });
+  }
+
+  // I-D (2026-06-03 last-30 forensic, F5): tool proposals must cite at
+  // least one evidence id. Pre-fix tools-mode hardcoded grade='A' on
+  // every persisted row, so the row would land in the dashboard as
+  // A-grade even when the LLM didn't carry any evidence. The structural
+  // expectation is that ANY M8 proposal references at least one
+  // bundle-derived evidence row (zone, OB, FVG, swing, sweep, vwap, …).
+  // Empty array ⇒ revisable rejection so the model can re-call with
+  // proper citations rather than a hard terminal block.
+  if (!Array.isArray(args.evidenceIds) || args.evidenceIds.length === 0) {
+    return recordToolRejection({
+      ok: false,
+      reason: "invalid_input",
+      terminal: false,
+      detail: "evidence_missing: M8_ProposeSetup requires evidenceIds[] with ≥1 bundle row id (zone/OB/FVG/swing/sweep/vwap/...). Empty arrays land as A-grade rows with no audit trail.",
+      context: { evidenceIds: args.evidenceIds ?? null },
+      suggestion: "Pass evidenceIds: [<id1>, <id2>, ...] referencing the rows in the agent bundle that justify the setup. At minimum cite the zone/level you're trading at and the invalidation level for your stop.",
+    }, { toolName: "M8_ProposeSetup", symbol: args.symbol, analysisId: args.analysisId ?? null, runId: args.runId });
+  }
+
+  // Two-sided evidence (2026-06-06) — conviction gate. A desk trader names
+  // what argues AGAINST the trade and commits only when the supporting case
+  // clearly outweighs it. Forensic motivation: the last-60 cohort had ZERO
+  // TP hits and a manual_close epidemic partly because entries were
+  // one-sided (confluence-only, no opposing-case weighing) — low-conviction
+  // fills that then get bailed at the first wobble. Require a structurally
+  // real `contradictingEvidence` string to arm (same ≥3-token check as the
+  // rationale). Non-terminal so the agent adds it and re-proposes mid-turn.
+  // Tunable off via REQUIRE_CONTRA_EVIDENCE=false.
+  if (process.env.REQUIRE_CONTRA_EVIDENCE !== "false") {
+    const contra = isRationaleStructurallyValid(args.contradictingEvidence ?? "");
+    if (!contra.ok) {
+      return recordToolRejection({
+        ok: false,
+        reason: "invalid_input",
+        terminal: false,
+        detail: `contradicting_evidence_missing: name the strongest factor(s) arguing AGAINST this ${args.direction} (opposing pool/level, conflicting HTF, momentum against, unswept liquidity in the path) and why support outweighs it. ${contra.reason}`,
+        context: { contradictingEvidence: args.contradictingEvidence ?? null },
+        suggestion: "Pass contradictingEvidence: '<the other side>' — e.g. 'unswept sellside lp_4 ~12 pips below entry could magnet price through the stop first; outweighed by 4h demand z_2 + bullish MSS + London sweep-reclaim'. If contradiction >= support, do NOT arm — add a watch: line instead.",
+      }, { toolName: "M8_ProposeSetup", symbol: args.symbol, analysisId: args.analysisId ?? null, runId: args.runId });
+    }
+  }
+
   const deps = getDeps();
   const cfg = deps.loadConfig();
   const clientSetupId = args.clientSetupId
@@ -515,6 +637,7 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
         clientSetupId,
         rationale: accepted.rationale,
         evidenceIds: args.evidenceIds ?? [],
+        contradictingEvidence: args.contradictingEvidence ?? null,
         premiseVerb: args.premiseVerb ?? null,
         confluenceCount: args.confluenceCount ?? null,
         expiresAt: accepted.expiresAt,
@@ -559,6 +682,7 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
       sizeHint: accepted.sizeHint ?? null,
       appliedAdjustments: adjustments,
       premiseVerb: args.premiseVerb ?? null,
+      contradictingEvidence: args.contradictingEvidence ?? null,
       analysisId: args.analysisId ?? null,
       extras: {
         gateChain: {
@@ -628,6 +752,21 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
       detail: `targetId must be a positive integer setup id, got: ${args.targetId}`,
       context: { targetId: args.targetId },
     }, { toolName: "M9_MutateSetup", clientSetupId: String(args.targetId), runId });
+  }
+  // II-H (2026-06-03): same structural validator the proposeSetup
+  // rationale uses. M9 rejection-with-`reason: "fix"` was a recurring
+  // postmortem complaint (#605, #611) — the lineage row carries the
+  // string verbatim into the dashboard and has zero diagnostic value.
+  const reasonCheck = isRationaleStructurallyValid(args.reason);
+  if (!reasonCheck.ok) {
+    return recordToolRejection({
+      ok: false,
+      reason: "invalid_input",
+      terminal: false,
+      detail: `reason_too_thin: ${reasonCheck.reason}; mutate reasons must describe what changed and why. Got: ${JSON.stringify(args.reason ?? "")}`,
+      context: { reason: args.reason, ...reasonCheck.context },
+      suggestion: "Rewrite the reason to describe what level/structure invalidated the prior plan and what the patch is meant to achieve (e.g. 'tighten SL to 1.0843 above retest; price reclaimed range high so original 1.0838 SL is no longer protected').",
+    }, { toolName: "M9_MutateSetup", clientSetupId: String(setupIdNum), runId });
   }
   let summary: SetupSummary | null = null;
   try {
@@ -942,6 +1081,20 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
       mutateShape
         ? buildStretchAndZoneBand(mutateShape.evidence, mutateShape.htfHighs, mutateShape.htfLows)
         : { stretchCandidates: [] as number[], findZoneBand: ((_: number) => null) as (entry: number) => { high: number; low: number } | null, lookupRef: ((_id: string) => null) as (id: string) => { kind: string; role: string; price: number; high: number; low: number } | null };
+    // II-F / F-5 (2026-06-05 fix-effectiveness) — patch-scope re-gating.
+    // The entry-distance gates (P7 entry_too_far, I3 entry_wrong_side)
+    // judge the limit against the CURRENT spot. On a patch that does not
+    // move `entry` — a TP nudge, an expiry shift, or ANY change to an
+    // already-filled (`triggered_open`) row — the entry geometry is
+    // historical, so re-checking it against a since-moved spot is
+    // definitionally wrong. #620/#621 were valid TP-only patches
+    // false-rejected as entry_wrong_side / target_runaway and stranded
+    // at their arming TP. Feed spot/atr1m (the only inputs those gates
+    // read) ONLY when the agent is actively MOVING the entry on a
+    // not-yet-filled armed row; otherwise null them so the entry-side
+    // gates no-op while P5 (RR floor) and P6 (stop_too_tight, via
+    // minStopDistance) still run on the fields that DID change.
+    const entryBeingMoved = args.patch.entry !== undefined && summary.status !== "triggered_open";
     const mutateCtx: GateContext = {
       symbol: summary.symbol,
       lockout: { blocked: false, window: null, message: "", minutesUntilUnlock: null },
@@ -964,8 +1117,8 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
       // got stopped on routine volatility, lost +1.50R MFE for −0.57R.
       // Pre-T12 this was hardcoded null (gate silently no-op'd).
       minStopDistance: mutateShape?.minStopDistance ?? null,
-      spot: mutateShape?.spot ?? null,
-      atr1m: mutateShape?.atr1m ?? null,
+      spot: entryBeingMoved ? (mutateShape?.spot ?? null) : null,
+      atr1m: entryBeingMoved ? (mutateShape?.atr1m ?? null) : null,
       // T12 (2026-05-21) — same bundle-derived auto-shaping context the
       // propose path uses; lets R3/R4/R8 fire on patches as well.
       stretchCandidates: _mutateStretch,
@@ -1328,6 +1481,11 @@ function suggestionForReason(reason: GateReason): string | undefined {
       return "The cited zone recently flipped polarity contrary to the intended direction. Pick a different zone or wait for the polarity to confirm.";
     case "dead_session_arm_blocked":
       return "Current session quality is dead. Wait for London or New York liquidity before re-proposing.";
+    // ── F-3/F-6 (2026-06-05 fix-effectiveness) ──────────────────────────
+    case "stop_inside_liquidity_layer":
+      return "Your stop is parked flush against the very level your entry fades, inside the sweep buffer. A routine liquidity sweep of that level would take you out before the thesis plays. Move the stop to the FAR side of the cited liquidity (beyond it by max(0.5×ATR, 0.15×stopDistance)).";
+    case "unswept_pool_magnet":
+      return "An unswept liquidity pool sits just beyond your stop in the adverse direction. Price is likely to run that pool first, taking your stop before any reversal. Wait for the sweep and enter AFTER it, or place the stop beyond the pool.";
     default:
       return undefined;
   }

@@ -55,7 +55,10 @@ export type GateReason =
   // I3/I4/I9 (2026-05-30, 30-setup forensic review)
   | "entry_wrong_side"             // I3 — limit on chase side for fade rationale
   | "premise_geometry_mismatch"    // I4 — sweep/reclaim premise vs entry side
-  | "zone_role_mismatch";          // I9 — rationale role contradicts evidence
+  | "zone_role_mismatch"           // I9 — rationale role contradicts evidence
+  // F-3/F-6 (2026-06-05 fix-effectiveness review)
+  | "stop_inside_liquidity_layer"  // F-3 — protective stop flush against cited level
+  | "unswept_pool_magnet";         // F-6 — unswept pool sits just beyond the stop
 
 /** Kinds of in-place adjustment applied on accept. Surfaced to the caller
  *  so the LLM-facing tool response can echo them back (Phase 2 item 6). */
@@ -732,18 +735,33 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
           },
         };
       }
-      // T6 (2026-05-20, tightened 2026-06-01) — target-runaway guard.
-      // Pullback entries fail when price has already moved most of the
-      // way toward TP: round-trip back to entry costs more than the
-      // direct path to target, so the model fills late or not at all.
+      // T6 (2026-05-20, tightened 2026-06-01, re-tightened 2026-06-03 I-A) —
+      // target-runaway guard. Pullback entries fail when price has already
+      // moved most of the way toward TP: round-trip back to entry costs
+      // more than the direct path to target, so the model fills late or
+      // not at all.
+      //
       // 2026-05-20 Day-3 review: 22/53 cancels = 42% were target front-runs
-      // even with the original 1.5× threshold. Tightened to 1.0× on
-      // 2026-06-01 (last-15 walkthrough): geometric symmetry — if it
-      // costs more to fill than is left to TP, the limit is too deep.
+      //   even with the original 1.5× threshold.
+      // 2026-06-01 (last-15 walkthrough): tightened to 1.0× — geometric
+      //   symmetry between cost-to-fill and cost-to-target.
+      // 2026-06-03 (last-30 walkthrough I-A, F15): #616/#609/#606/#603/#598
+      //   left ≈+12.6R on the table because the gate used only |spot-tp|.
+      //   That metric loosens AS spot drifts toward tp (numerator shrinks
+      //   along with denominator), so a setup whose pullback was always
+      //   too deep relative to its planned reward could still pass at
+      //   propose time. Switch to min(plannedReward, |spot-tp|): at
+      //   propose time it can't be looser than the original |entry-tp|;
+      //   as spot drifts toward tp the cap tightens monotonically.
       // Only fires on the pullback side (chase side already capped tightly).
-      const tpDistance = Math.abs(ctx.spot - working.takeProfit);
+      const spotTp = Math.abs(ctx.spot - working.takeProfit);
+      const plannedReward = Math.abs(working.entry - working.takeProfit);
+      const tpDistance = (spotTp > 0 && plannedReward > 0)
+        ? Math.min(plannedReward, spotTp)
+        : (spotTp > 0 ? spotTp : plannedReward);
       if (tpDistance > 0 && distance > tpDistance) {
-        const msg = `entry_too_far: target_runaway |entry-spot|=${distance.toFixed(5)} > |spot-tp|=${tpDistance.toFixed(5)} (pullback side; entry=${working.entry}, spot=${ctx.spot}, tp=${working.takeProfit}, dir=${working.direction})`;
+        const which = plannedReward < spotTp ? "plannedReward" : "spot-tp";
+        const msg = `entry_too_far: target_runaway |entry-spot|=${distance.toFixed(5)} > limit=${tpDistance.toFixed(5)} (pullback side; min(${which}); plannedReward=${plannedReward.toFixed(5)}, spot-tp=${spotTp.toFixed(5)}, entry=${working.entry}, spot=${ctx.spot}, tp=${working.takeProfit}, dir=${working.direction})`;
         return {
           ok: false,
           reason: "entry_too_far",
@@ -757,6 +775,9 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
             entry: working.entry,
             takeProfit: working.takeProfit,
             tpDistance,
+            plannedReward,
+            spotTp,
+            which,
           },
         };
       }
@@ -880,6 +901,145 @@ export function runGateChain(armed: ArmedSetup, ctx: GateContext): GateResult {
               claimedRole,
               actualRole,
               refPrice: ref.price,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  // ---- F-3 (2026-06-05 fix-effectiveness): stop_inside_liquidity_layer
+  // Recurring -R leak (#654/#657/#661, ~-3R/wk): the protective stop is
+  // planted only a few pips beyond the very swing/zone the entry fades,
+  // so a routine liquidity sweep of that level takes the stop out before
+  // the thesis plays. An experienced trader parks the stop on the FAR
+  // side of obvious liquidity, not flush against it. When the rationale
+  // cites a protective-side structure (a pool lp_X, or a zone z_X whose
+  // role matches the protective side) and the stop sits inside
+  // `sweepBuffer` of that level's far boundary, reject (non-terminal) so
+  // the model can widen the stop. Disabled with GATE_DISABLE_SWEEP_BUFFER.
+  if (
+    typeof ctx.lookupRef === "function" &&
+    process.env.GATE_DISABLE_SWEEP_BUFFER !== "true"
+  ) {
+    const isLong = working.entry > working.stopLoss;
+    const stopDist = Math.abs(working.entry - working.stopLoss);
+    const atr = typeof ctx.atr1m === "number" && Number.isFinite(ctx.atr1m) && ctx.atr1m > 0
+      ? ctx.atr1m : null;
+    // Buffer = max(0.5xATR, 0.15xstopDistance). The ATR term drops out
+    // when ATR is unknown, leaving the stop-fraction floor.
+    const sweepBuffer = Math.max(atr != null ? 0.5 * atr : 0, 0.15 * stopDist);
+    if (sweepBuffer > 0) {
+      const rationale = (working.rationale ?? "").toString();
+      const refIds = new Set<string>();
+      const reRef = /\b((?:lp|z)_\d+)\b/gi;
+      let rmRef: RegExpExecArray | null;
+      while ((rmRef = reRef.exec(rationale)) !== null) refIds.add(rmRef[1].toLowerCase());
+      for (const refId of refIds) {
+        const ref = ctx.lookupRef(refId);
+        if (!ref) continue;
+        // Qualifying protective structure: any pool (lp_), or a zone whose
+        // evidence role is the protective-side role for this direction.
+        const isPool = refId.startsWith("lp_")
+          || ref.kind === "pool" || ref.kind === "liquidity";
+        const protectiveRole = isLong
+          ? (ref.role === "support" || ref.role === "buyside")
+          : (ref.role === "resistance" || ref.role === "sellside");
+        if (!isPool && !protectiveRole) continue;
+        // Far boundary the stop must clear: long -> the level's LOW (zone
+        // low, else price); short -> the level's HIGH (zone high, else price).
+        const boundary = isLong
+          ? (typeof ref.low === "number" && Number.isFinite(ref.low) ? ref.low : ref.price)
+          : (typeof ref.high === "number" && Number.isFinite(ref.high) ? ref.high : ref.price);
+        if (boundary == null || !Number.isFinite(boundary)) continue;
+        // The level must sit BETWEEN the stop and the entry — i.e. it is
+        // the protective structure the stop is meant to clear. A level
+        // BEYOND the stop (further from entry than the stop) is not what
+        // the stop fades; it is a downstream magnet handled by F-6
+        // (unswept_pool_magnet) below. Target-side citations (past entry)
+        // are likewise ignored.
+        const betweenStopAndEntry = isLong
+          ? (boundary <= working.entry && boundary >= working.stopLoss)
+          : (boundary >= working.entry && boundary <= working.stopLoss);
+        if (!betweenStopAndEntry) continue;
+        const requiredStop = isLong ? boundary - sweepBuffer : boundary + sweepBuffer;
+        const tooTight = isLong ? working.stopLoss > requiredStop : working.stopLoss < requiredStop;
+        if (tooTight) {
+          const msg = `stop_inside_liquidity_layer: stop=${working.stopLoss} is inside the sweep buffer of cited ${refId} @${boundary} (need stop ${isLong ? "<=" : ">="} ${requiredStop.toFixed(5)}; buffer=${sweepBuffer.toFixed(5)}=max(0.5*atr,0.15*stopDist)). A routine sweep of ${refId} would stop you before the thesis plays — park the stop on the far side of the liquidity.`;
+          return {
+            ok: false,
+            reason: "stop_inside_liquidity_layer",
+            terminal: false,
+            message: msg,
+            context: {
+              refId,
+              boundary,
+              stopLoss: working.stopLoss,
+              entry: working.entry,
+              requiredStop,
+              sweepBuffer,
+              isLong,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  // ---- F-6 (2026-06-05 fix-effectiveness): unswept_pool_magnet -------
+  // I-B / wait-for-the-sweep discipline. When an unswept liquidity pool
+  // (cited lp_X, or a buyside/sellside level) sits just BEYOND the stop in
+  // the trade's adverse direction, price is drawn to that pool like a
+  // magnet and will very likely run the stop to grab the resting
+  // liquidity before any reversal. An experienced trader waits for the
+  // sweep and enters AFTER it rather than parking a stop in front of
+  // obvious liquidity. Reject (non-terminal) when an unswept pool lies
+  // within `magnetBuffer` (0.5R) beyond the stop. Disabled with
+  // GATE_DISABLE_POOL_MAGNET=true.
+  if (
+    typeof ctx.lookupRef === "function" &&
+    process.env.GATE_DISABLE_POOL_MAGNET !== "true"
+  ) {
+    const isLong = working.entry > working.stopLoss;
+    const stopDist = Math.abs(working.entry - working.stopLoss);
+    if (stopDist > 0) {
+      const magnetBuffer = 0.5 * stopDist; // 0.5R beyond the stop
+      const rationale = (working.rationale ?? "").toString();
+      const refIds = new Set<string>();
+      const reMag = /\b((?:lp|z)_\d+)\b/gi;
+      let rmMag: RegExpExecArray | null;
+      while ((rmMag = reMag.exec(rationale)) !== null) refIds.add(rmMag[1].toLowerCase());
+      for (const refId of refIds) {
+        const ref = ctx.lookupRef(refId);
+        if (!ref) continue;
+        const isPool = refId.startsWith("lp_")
+          || ref.kind === "pool" || ref.kind === "liquidity"
+          || ref.role === "buyside" || ref.role === "sellside";
+        if (!isPool) continue;
+        const poolPrice = typeof ref.price === "number" && Number.isFinite(ref.price)
+          ? ref.price
+          : (isLong
+              ? (typeof ref.low === "number" && Number.isFinite(ref.low) ? ref.low : null)
+              : (typeof ref.high === "number" && Number.isFinite(ref.high) ? ref.high : null));
+        if (poolPrice == null || !Number.isFinite(poolPrice)) continue;
+        // Adverse side: long -> pool below the stop; short -> above it.
+        const beyondStop = isLong ? poolPrice < working.stopLoss : poolPrice > working.stopLoss;
+        const gapStopToPool = Math.abs(working.stopLoss - poolPrice);
+        if (beyondStop && gapStopToPool <= magnetBuffer) {
+          const msg = `unswept_pool_magnet: unswept ${refId} @${poolPrice} sits ${gapStopToPool.toFixed(5)} beyond the stop (<= ${magnetBuffer.toFixed(5)}=0.5R). Price is likely to sweep it before reversing, taking the stop first. Wait for the sweep and enter after, or move the stop beyond the pool.`;
+          return {
+            ok: false,
+            reason: "unswept_pool_magnet",
+            terminal: false,
+            message: msg,
+            context: {
+              refId,
+              poolPrice,
+              stopLoss: working.stopLoss,
+              entry: working.entry,
+              gapStopToPool,
+              magnetBuffer,
+              isLong,
             },
           };
         }

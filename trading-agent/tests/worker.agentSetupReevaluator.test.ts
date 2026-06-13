@@ -276,4 +276,163 @@ describe("reevaluateAtlasSetups", () => {
     });
     expect(res.scanned).toBe(0);
   });
+
+  // I-A drift watchdog (2026-06-03, last-30 forensic, F15) ─────────────
+  describe("entry_drift_invalidated drift watchdog", () => {
+    it("auto-cancels armed-not-triggered when |entry-spot| > min(plannedReward, |spot-tp|)", async () => {
+      // Replays #616 USD/JPY short shape:
+      //   entry=159.45 (above tp), tp=159.20, spot drifted to 159.25.
+      //   distance=|159.45-159.25|=0.20
+      //   plannedReward=|159.45-159.20|=0.25
+      //   spotTp=|159.25-159.20|=0.05
+      //   limit=min(0.25,0.05)=0.05; 0.20 > 0.05 → cancel.
+      // Latest candle close=159.25, range doesn't touch entry 159.45.
+      deps.listActive = vi.fn(async () => [{
+        id: 616, symbol: "USD/JPY",
+        ts: "2026-06-03T10:00:00Z",
+        entry: 159.45, stop: 159.55, target: 159.20,
+        payload: {
+          atlas: true,
+          clientSetupId: "atlas-616",
+          direction: "short",
+          takeProfit: 159.20,
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+      }]);
+
+      const res = await reevaluateAtlasSetups({
+        symbol: "USD/JPY",
+        latestCandle: ohlc({
+          low: 159.22, high: 159.30, close: 159.25,
+          timestamp: "2026-06-03T10:14:00Z",
+        }),
+        runId: "r-drift",
+        now: new Date("2026-06-03T10:14:00Z"),
+      });
+
+      expect(res.triggered).toEqual([]);
+      expect(res.expired).toEqual([{ setupId: 616, clientSetupId: "atlas-616", kind: "expired" }]);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].patch).toMatchObject({
+        expired: true,
+        cancelReason: "entry_drift_invalidated",
+        driftWhich: "spot-tp",
+      });
+      expect(patches[0].patch.driftDistance as number).toBeCloseTo(0.20, 6);
+      expect(patches[0].patch.driftLimit as number).toBeCloseTo(0.05, 6);
+      expect(published).toHaveLength(1);
+      expect(published[0].msg).toMatchObject({
+        kind: "expired",
+        cancelReason: "entry_drift_invalidated",
+        id: 616,
+      });
+    });
+
+    it("does NOT cancel when entry-touch fires this sweep (trigger wins over drift)", async () => {
+      // Same drift geometry but candle range straddles entry → trigger.
+      deps.listActive = vi.fn(async () => [{
+        id: 1, symbol: "USD/JPY",
+        ts: "2026-06-03T10:00:00Z",
+        entry: 159.45, stop: 159.55, target: 159.20,
+        payload: {
+          atlas: true, clientSetupId: "atlas-1",
+          direction: "short", takeProfit: 159.20,
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+      }]);
+      const res = await reevaluateAtlasSetups({
+        symbol: "USD/JPY",
+        latestCandle: ohlc({
+          low: 159.40, high: 159.50, close: 159.42,
+          timestamp: "2026-06-03T10:14:00Z",
+        }),
+        runId: "r",
+        now: new Date("2026-06-03T10:14:00Z"),
+      });
+      expect(res.triggered).toHaveLength(1);
+      expect(res.expired).toEqual([]);
+      expect(patches[0].patch).toMatchObject({ triggered: true });
+      expect(patches[0].patch.cancelReason).toBeUndefined();
+    });
+
+    it("does NOT cancel healthy pullback well within the limit", async () => {
+      // long pullback: entry=1.0995, tp=1.1030, spot=1.1000.
+      // distance=0.0005, plannedReward=0.0035, spotTp=0.0030.
+      // limit=min(0.0035,0.0030)=0.0030; 0.0005 < 0.0030 → no cancel.
+      // Candle range below entry so no trigger.
+      deps.listActive = vi.fn(async () => [{
+        id: 2, symbol: "EUR/USD",
+        ts: "2026-06-03T10:00:00Z",
+        entry: 1.0995, stop: 1.0985, target: 1.1030,
+        payload: {
+          atlas: true, clientSetupId: "atlas-2",
+          direction: "long", takeProfit: 1.1030,
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+      }]);
+      const res = await reevaluateAtlasSetups({
+        symbol: "EUR/USD",
+        latestCandle: ohlc({
+          low: 1.0998, high: 1.1002, close: 1.1000,
+          timestamp: "2026-06-03T10:05:00Z",
+        }),
+        runId: "r",
+        now: new Date("2026-06-03T10:05:00Z"),
+      });
+      expect(res.expired).toEqual([]);
+      expect(res.triggered).toEqual([]);
+      // Only checkpoint patch was applied (no expire/cancel fields).
+      expect(patches[0].patch.cancelReason).toBeUndefined();
+      expect(patches[0].patch.expired).toBeUndefined();
+    });
+
+    it("skips drift check when target column AND payload.takeProfit are missing", async () => {
+      deps.listActive = vi.fn(async () => [{
+        id: 3, symbol: "EUR/USD",
+        ts: "2026-06-03T10:00:00Z",
+        entry: 1.10, stop: 1.099, target: null,
+        payload: {
+          atlas: true, direction: "long",
+          expiresAt: "2099-01-01T00:00:00Z",
+          // no takeProfit
+        },
+      }]);
+      const res = await reevaluateAtlasSetups({
+        symbol: "EUR/USD",
+        latestCandle: ohlc({
+          low: 1.04, high: 1.05, close: 1.045,
+          timestamp: "2026-06-03T10:05:00Z",
+        }),
+        runId: "r",
+        now: new Date("2026-06-03T10:05:00Z"),
+      });
+      expect(res.expired).toEqual([]);
+      expect(patches[0].patch.cancelReason).toBeUndefined();
+    });
+
+    it("falls back to payload.takeProfit when row.target column is null", async () => {
+      // Same #616 geometry but target column is null.
+      deps.listActive = vi.fn(async () => [{
+        id: 4, symbol: "USD/JPY",
+        ts: "2026-06-03T10:00:00Z",
+        entry: 159.45, stop: 159.55, target: null,
+        payload: {
+          atlas: true, clientSetupId: "atlas-4",
+          direction: "short", takeProfit: 159.20,
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+      }]);
+      const res = await reevaluateAtlasSetups({
+        symbol: "USD/JPY",
+        latestCandle: ohlc({
+          low: 159.22, high: 159.30, close: 159.25,
+          timestamp: "2026-06-03T10:14:00Z",
+        }),
+        runId: "r",
+        now: new Date("2026-06-03T10:14:00Z"),
+      });
+      expect(res.expired).toEqual([{ setupId: 4, clientSetupId: "atlas-4", kind: "expired" }]);
+      expect(patches[0].patch).toMatchObject({ cancelReason: "entry_drift_invalidated" });
+    });
+  });
 });

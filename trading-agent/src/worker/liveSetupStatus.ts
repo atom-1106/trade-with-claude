@@ -56,6 +56,21 @@ export interface LiveSetupStatus {
   /** Max adverse R since fill. **Always 0 when `triggered === false`.** */
   maeR: number;
   barsSinceArm: number;
+  /** F-4 (2026-06-05 fix-effectiveness) — minutes since the FILL
+   *  (`triggeredAt`, else the first entry-cross). Null when not
+   *  triggered. Pair with `mgmtEligible` to suppress instant post-fill
+   *  management on a single trigger-bar wick. */
+  minutesSinceTrigger: number | null;
+  /** F-4 — entry-tf bars elapsed since fill. Null when not triggered. */
+  barsSinceTrigger: number | null;
+  /** F-4 — false until the trade has aged past the anti-instant guard
+   *  (>=2 bars AND >=2 min since fill), and always false for armed rows.
+   *  When false the LLM MUST NOT apply MFE-giveback closes, BE trails, or
+   *  partials: a 1-min trigger wick is not a managed excursion. #656
+   *  panic-closed a GBP/USD short 21s after fill on the trigger bar's own
+   *  spike (cited mfeR=1.04 giveback), booking -0.15R on a thesis whose
+   *  post-exit MFE was +7.62R. */
+  mgmtEligible: boolean;
   pctToStop: number;
   /** % of entry→TP leg covered since FILL. Null when not triggered. */
   pctToTarget: number | null;
@@ -171,6 +186,12 @@ export function computeLiveSetupStatus(
   let worstAdverse = 0;
   let pctToTarget: number | null = null;
   let targetBreached = false;
+  // F-4 (2026-06-05) — anti-instant-management signals. Null/false until
+  // the row is both filled AND aged past the guard (set inside the
+  // triggered branch below).
+  let minutesSinceTrigger: number | null = null;
+  let barsSinceTrigger: number | null = null;
+  let mgmtEligible = false;
 
   if (triggered) {
     const fillStartMs = (() => {
@@ -185,6 +206,26 @@ export function computeLiveSetupStatus(
       }
       return Date.parse(since[0].timestamp);
     })();
+
+    // F-4 (2026-06-05 fix-effectiveness) — time-since-FILL + management
+    // eligibility. #656 panic-closed 21s after fill reacting to the
+    // trigger bar's own 1-min wick (a fill spike is NOT a managed
+    // excursion). Expose bars/minutes since fill and a hard `mgmtEligible`
+    // flag the prompt uses to forbid MFE-giveback closes, BE trails, and
+    // partials until the trade has aged past one bar / two minutes.
+    const lastBarMs = Date.parse(last.timestamp);
+    barsSinceTrigger = since.reduce((n, c) => {
+      const t = Date.parse(c.timestamp);
+      return Number.isFinite(t) && t >= fillStartMs ? n + 1 : n;
+    }, 0);
+    minutesSinceTrigger = Number.isFinite(fillStartMs) && Number.isFinite(lastBarMs)
+      ? Math.max(0, Math.round((lastBarMs - fillStartMs) / 60_000))
+      : null;
+    const mgmtMinMinutes = (() => {
+      const raw = Number(process.env.MGMT_MIN_MINUTES_SINCE_FILL);
+      return Number.isFinite(raw) && raw >= 0 ? raw : 2;
+    })();
+    mgmtEligible = barsSinceTrigger >= 2 && (minutesSinceTrigger ?? 0) >= mgmtMinMinutes;
 
     const move = dir === "long" ? currentSpot - setup.entry : setup.entry - currentSpot;
     unrealizedR = move / riskUnit;
@@ -252,6 +293,9 @@ export function computeLiveSetupStatus(
     mfeR: round(bestFavourable, 2),
     maeR: round(worstAdverse, 2),
     barsSinceArm,
+    minutesSinceTrigger,
+    barsSinceTrigger,
+    mgmtEligible,
     pctToStop: round(pctToStop, 1),
     pctToTarget: pctToTarget == null ? null : round(pctToTarget, 1),
     breached: { stop: stopBreached, target: targetBreached },

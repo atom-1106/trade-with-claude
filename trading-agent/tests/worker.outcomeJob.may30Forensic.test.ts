@@ -3,7 +3,7 @@
  * I7 (H3 staleness ATR fallback). Pure-function tests using
  * `_setOutcomeJobDeps` and `_setReevaluatorDeps` injection — no DB/Redis.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   detectOutcomes,
@@ -57,140 +57,240 @@ function installLineageSpy(): {
   return { calls };
 }
 
-// ── I2: auto_trail_be_plus ─────────────────────────────────────────────
+// ── Exit management: ratcheting trail + partial scale-out (2026-06-06) ──
 
-describe("forensic-may30: I2 auto_trail_be_plus", () => {
+describe("exit-mgmt: ratcheting auto-trail", () => {
+  const TRAIL_ENV = [
+    "AUTO_TRAIL_ENGAGE_R", "AUTO_TRAIL_TARGET_FRACTION", "AUTO_TRAIL_GIVEBACK_R",
+    "AUTO_TRAIL_BE_LOCK_R", "AUTO_TRAIL_MAX_LOCK_FRACTION", "GATE_DISABLE_AUTO_TRAIL",
+    "PARTIAL_TP_ENABLE", "PARTIAL_TP_AT_R", "PARTIAL_TP_LEVEL_FRACTION", "PARTIAL_TP_FRACTION",
+  ];
+  let envSnap: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    envSnap = {};
+    for (const k of TRAIL_ENV) envSnap[k] = process.env[k];
+    // Trail tests isolate the trail — partials OFF unless a test opts in.
+    process.env.PARTIAL_TP_ENABLE = "false";
+  });
+  afterEach(() => {
+    for (const k of TRAIL_ENV) {
+      if (envSnap[k] === undefined) delete process.env[k];
+      else process.env[k] = envSnap[k]!;
+    }
+  });
+
+  // entry 100, stop 95 (R=5), target 110 → plannedTargetR = 2.0
   const longRow: OpenSetupRow = {
     id: 542,
     symbol: "EUR/USD",
     direction: "long",
     entry: 100,
-    stop: 95, // R = 5
+    stop: 95,
     target: 110,
     ts: new Date("2026-05-01T10:00:00Z"),
-    payload: {
-      atlas: true,
-      clientSetupId: "atlas-542",
-      triggeredAt: "2026-05-01T10:00:00Z",
-    },
+    payload: { atlas: true, clientSetupId: "atlas-542", triggeredAt: "2026-05-01T10:00:00Z" },
     entryRiskDistance: 5,
   };
+  // entry 100, stop 95 (R=5), target 140 → plannedTargetR = 8.0 (far runner)
+  const runnerRow: OpenSetupRow = { ...longRow, id: 659, target: 140 };
 
-  it("trails SL to entry+0.3R when MFE >= 1.5R and writes auto_trail_be_plus lineage", async () => {
-    const { calls: lineageCalls } = installLineageSpy();
-    const applyStopUpdate = vi.fn(async () => {});
+  function install(row: OpenSetupRow): {
+    applyStopUpdate: ReturnType<typeof vi.fn>;
+    recordOutcome: ReturnType<typeof vi.fn>;
+    lineage: Array<{ payload: Record<string, unknown> }>;
+  } {
+    const { calls } = installLineageSpy();
+    const applyStopUpdate = vi.fn(async (_id: number, newStop: number, patch?: Record<string, unknown>) => {
+      (row as { stop: number }).stop = newStop; // mirror the real atomic move
+      if (patch) row.payload = { ...(row.payload ?? {}), ...patch }; // + slLocked stamp
+    });
     const recordOutcome = vi.fn(async () => {});
     _setOutcomeJobDeps({
-      listTriggeredOpen: vi.fn(async () => [{ ...longRow, payload: { ...longRow.payload } }]),
+      listTriggeredOpen: vi.fn(async () => [{ ...row, payload: { ...row.payload } }]),
       recordOutcome,
       applyStopUpdate,
       patchPayload: vi.fn(async () => {}),
     });
+    return { applyStopUpdate, recordOutcome, lineage: calls };
+  }
 
-    // Candle high 107.5 = entry + 1.5*R; low=102 stays above new SL=101.5
-    // and below TP=110 → no exit, just trailing.
+  it("locks to break-even (not +0.3R) when MFE first hits engage on a 2R target", async () => {
+    const { applyStopUpdate, recordOutcome } = install(longRow);
+    // high 107.5 = entry + 1.5R (engage); low 102 stays above the BE stop (100).
+    await detectOutcomes({
+      symbol: "EUR/USD",
+      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 102, high: 107.5, close: 105, open: 102 })],
+      runId: "run-trail-be",
+      now: new Date("2026-05-01T11:01:00Z"),
+    });
+    expect(applyStopUpdate).toHaveBeenCalledTimes(1);
+    const [, newStop, patch] = applyStopUpdate.mock.calls[0];
+    expect(newStop).toBeCloseTo(100, 9); // pure break-even, NOT entry+0.3R
+    expect(patch).toMatchObject({ slLocked: true, autoTrailLockR: 0 });
+    expect(recordOutcome).not.toHaveBeenCalled();
+  });
+
+  it("#659 regression — far runner ratchets the lock UP and books multi-R (not +0.30R)", async () => {
+    const { recordOutcome } = install({ ...runnerRow, payload: { ...runnerRow.payload } });
+    // MFE 6.21R: high 131.05. Pullback to the trailed lock in the same bar:
+    // engage=max(1.5,0.5×8)=4R; lock=max(0,6.21−1.5)=4.71R → stop 123.55.
+    // Candle low 123.55 touches the ratcheted stop → be_stop at +4.71R.
     const out = await detectOutcomes({
       symbol: "EUR/USD",
-      candles: [ohlc({
-        timestamp: "2026-05-01T11:00:00Z",
-        low: 102,
-        high: 107.5,
-        close: 105,
-        open: 102,
-      })],
-      runId: "run-i2-trail",
+      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 123.55, high: 131.05, close: 124, open: 130 })],
+      runId: "run-659",
       now: new Date("2026-05-01T11:01:00Z"),
     });
     await new Promise((r) => setImmediate(r));
-
-    expect(applyStopUpdate).toHaveBeenCalledTimes(1);
-    const [setupId, newStop, payloadPatch] = applyStopUpdate.mock.calls[0];
-    expect(setupId).toBe(542);
-    expect(newStop).toBeCloseTo(101.5, 9);
-    expect(payloadPatch).toMatchObject({ slLocked: true, autoTrailBePlusFromMfeR: 1.5 });
-    expect(recordOutcome).not.toHaveBeenCalled(); // no exit yet
-    expect(out.closed).toEqual([]);
-    const trailLineage = lineageCalls.find((c) => c.payload.reason === "auto_trail_be_plus");
-    expect(trailLineage).toBeDefined();
-    expect(trailLineage?.eventKind).toBe("updated");
-    expect(trailLineage?.payload).toMatchObject({
-      reason: "auto_trail_be_plus",
-      mfeR: 1.5,
-      previousStop: 95,
-      newStop: 101.5,
-      direction: "long",
-    });
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
+    const [, cols] = recordOutcome.mock.calls[0];
+    expect(cols.outcome).toBe("be_stop");
+    expect(cols.realizedR).toBeCloseTo(4.71, 2); // was +0.30R under the old freeze
+    expect(out.closed[0]?.realizedR).toBeCloseTo(4.71, 2);
   });
 
-  it("does NOT trail when MFE < 1.5R", async () => {
-    installLineageSpy();
-    const applyStopUpdate = vi.fn(async () => {});
-    _setOutcomeJobDeps({
-      listTriggeredOpen: vi.fn(async () => [{ ...longRow, payload: { ...longRow.payload } }]),
-      recordOutcome: vi.fn(async () => {}),
-      applyStopUpdate,
-      patchPayload: vi.fn(async () => {}),
-    });
-
-    // high = 106 → MFE = 1.2R < 1.5R
+  it("ratchets again on a later sweep even after slLocked (no one-shot skip)", async () => {
+    const row: OpenSetupRow = {
+      ...runnerRow,
+      stop: 110, // prior lock = +2R
+      payload: { ...runnerRow.payload, slLocked: true, mfeR: 3.5 },
+    };
+    const { applyStopUpdate } = install(row);
+    // New high 125 = MFE 5R → lock=max(0,5−1.5)=3.5R → stop 117.5 > 110 → ratchets up.
     await detectOutcomes({
       symbol: "EUR/USD",
-      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 99, high: 106, close: 105, open: 100 })],
-      runId: "run-i2-no-trail",
+      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 121, high: 125, close: 123, open: 121 })],
+      runId: "run-ratchet",
       now: new Date("2026-05-01T11:01:00Z"),
     });
+    expect(applyStopUpdate).toHaveBeenCalledTimes(1);
+    expect(applyStopUpdate.mock.calls[0][1]).toBeCloseTo(117.5, 9);
+  });
 
+  it("never loosens an already-tighter stop (monotonic)", async () => {
+    const row: OpenSetupRow = {
+      ...runnerRow,
+      stop: 130, // manually trailed tighter than the daemon would set
+      payload: { ...runnerRow.payload, slLocked: true, mfeR: 6.5 },
+    };
+    const { applyStopUpdate } = install(row);
+    // Daemon lock for mfeR 6.5 = 5R → stop 125 < 130 → must NOT loosen.
+    await detectOutcomes({
+      symbol: "EUR/USD",
+      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 128, high: 132, close: 129, open: 131 })],
+      runId: "run-no-loosen",
+      now: new Date("2026-05-01T11:01:00Z"),
+    });
     expect(applyStopUpdate).not.toHaveBeenCalled();
   });
 
-  it("does NOT trail when slLocked already true (idempotent)", async () => {
-    installLineageSpy();
-    const applyStopUpdate = vi.fn(async () => {});
-    _setOutcomeJobDeps({
-      listTriggeredOpen: vi.fn(async () => [{
-        ...longRow,
-        payload: { ...longRow.payload, slLocked: true },
-      }]),
-      recordOutcome: vi.fn(async () => {}),
-      applyStopUpdate,
-      patchPayload: vi.fn(async () => {}),
-    });
-
+  it("does NOT trail when MFE < engage", async () => {
+    const { applyStopUpdate } = install(longRow);
     await detectOutcomes({
       symbol: "EUR/USD",
-      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 99, high: 108, close: 105, open: 100 })],
-      runId: "run-i2-locked",
+      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 99, high: 106, close: 105, open: 100 })],
+      runId: "run-no-trail",
       now: new Date("2026-05-01T11:01:00Z"),
     });
-
     expect(applyStopUpdate).not.toHaveBeenCalled();
   });
 
   it("does NOT trail when GATE_DISABLE_AUTO_TRAIL=true", async () => {
-    installLineageSpy();
-    const applyStopUpdate = vi.fn(async () => {});
-    _setOutcomeJobDeps({
-      listTriggeredOpen: vi.fn(async () => [{ ...longRow, payload: { ...longRow.payload } }]),
-      recordOutcome: vi.fn(async () => {}),
-      applyStopUpdate,
-      patchPayload: vi.fn(async () => {}),
-    });
-
-    const prev = process.env.GATE_DISABLE_AUTO_TRAIL;
+    const { applyStopUpdate } = install(longRow);
     process.env.GATE_DISABLE_AUTO_TRAIL = "true";
-    try {
-      await detectOutcomes({
-        symbol: "EUR/USD",
-        candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 99, high: 108, close: 105, open: 100 })],
-        runId: "run-i2-disabled",
-        now: new Date("2026-05-01T11:01:00Z"),
-      });
-    } finally {
-      if (prev === undefined) delete process.env.GATE_DISABLE_AUTO_TRAIL;
-      else process.env.GATE_DISABLE_AUTO_TRAIL = prev;
-    }
-
+    await detectOutcomes({
+      symbol: "EUR/USD",
+      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 99, high: 108, close: 105, open: 100 })],
+      runId: "run-disabled",
+      now: new Date("2026-05-01T11:01:00Z"),
+    });
     expect(applyStopUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("exit-mgmt: partial scale-out", () => {
+  const TRAIL_ENV = [
+    "AUTO_TRAIL_ENGAGE_R", "AUTO_TRAIL_GIVEBACK_R", "AUTO_TRAIL_BE_LOCK_R",
+    "PARTIAL_TP_ENABLE", "PARTIAL_TP_AT_R", "PARTIAL_TP_LEVEL_FRACTION", "PARTIAL_TP_FRACTION",
+  ];
+  let envSnap: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    envSnap = {};
+    for (const k of TRAIL_ENV) envSnap[k] = process.env[k];
+  });
+  afterEach(() => {
+    for (const k of TRAIL_ENV) {
+      if (envSnap[k] === undefined) delete process.env[k];
+      else process.env[k] = envSnap[k]!;
+    }
+  });
+
+  const longRow: OpenSetupRow = {
+    id: 700,
+    symbol: "EUR/USD",
+    direction: "long",
+    entry: 100,
+    stop: 95, // R=5, target 110 → 2R
+    target: 110,
+    ts: new Date("2026-05-01T10:00:00Z"),
+    payload: { atlas: true, clientSetupId: "atlas-700", triggeredAt: "2026-05-01T10:00:00Z" },
+    entryRiskDistance: 5,
+  };
+
+  it("books a partial at the capped level and blends it into the final realised R", async () => {
+    const { calls } = installLineageSpy();
+    const recordOutcome: ReturnType<typeof vi.fn> = vi.fn(async () => {});
+    const patchPayload: ReturnType<typeof vi.fn> = vi.fn(async () => {});
+    const row = { ...longRow, payload: { ...longRow.payload } };
+    _setOutcomeJobDeps({
+      listTriggeredOpen: vi.fn(async () => [row]),
+      recordOutcome,
+      applyStopUpdate: vi.fn(async (_id: number, ns: number) => { (row as { stop: number }).stop = ns; }),
+      patchPayload,
+    });
+    // partialAtR = min(1.5, 2.0×0.6) = 1.2R, fraction 0.5 → bookedR 0.6.
+    // Candle A reaches >1.2R; candle B tags TP (2R). blended = 0.6 + 0.5×2.0 = 1.6R.
+    const out = await detectOutcomes({
+      symbol: "EUR/USD",
+      candles: [
+        ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 104, high: 107, close: 106, open: 104 }),
+        ohlc({ timestamp: "2026-05-01T11:15:00Z", low: 109, high: 111, close: 110, open: 108 }),
+      ],
+      runId: "run-partial",
+      now: new Date("2026-05-01T11:16:00Z"),
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
+    const [, cols] = recordOutcome.mock.calls[0];
+    expect(cols.outcome).toBe("tp_hit");
+    expect(cols.realizedR).toBeCloseTo(1.6, 2);
+    expect(out.closed[0]?.realizedR).toBeCloseTo(1.6, 2);
+    // a partial_take lineage + payload stamp were written
+    const partial = calls.find((c) => c.payload.reason === "partial_take");
+    expect(partial?.payload).toMatchObject({ partialFraction: 0.5, partialBookedR: 0.6 });
+  });
+
+  it("does NOT book a partial when PARTIAL_TP_ENABLE=false", async () => {
+    installLineageSpy();
+    const patchPayload: ReturnType<typeof vi.fn> = vi.fn(async () => {});
+    const row = { ...longRow, payload: { ...longRow.payload } };
+    _setOutcomeJobDeps({
+      listTriggeredOpen: vi.fn(async () => [row]),
+      recordOutcome: vi.fn(async () => {}),
+      applyStopUpdate: vi.fn(async (_id: number, ns: number) => { (row as { stop: number }).stop = ns; }),
+      patchPayload,
+    });
+    process.env.PARTIAL_TP_ENABLE = "false";
+    await detectOutcomes({
+      symbol: "EUR/USD",
+      candles: [ohlc({ timestamp: "2026-05-01T11:00:00Z", low: 103, high: 108, close: 106, open: 104 })],
+      runId: "run-partial-off",
+      now: new Date("2026-05-01T11:01:00Z"),
+    });
+    // patchPayload still called for the checkpoint, but never with partial fields.
+    for (const call of patchPayload.mock.calls) {
+      expect(call[1]).not.toHaveProperty("partialFraction");
+    }
   });
 });
 

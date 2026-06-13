@@ -43,6 +43,12 @@ let lastTickEndedAt: number = 0;
  *  start so we read the per-setup checkpoint from `payload`. */
 const symbolCursors = new Map<string, Date | null>();
 
+/** F-7 (2026-06-05 fix-effectiveness) — separate cursor for the optional
+ *  1-minute outcome scan (OUTCOME_SCAN_M1). Kept distinct from
+ *  `symbolCursors` so the coarse entry-TF reeval cursor and the fine
+ *  outcome cursor advance independently. */
+const outcomeCursors = new Map<string, Date | null>();
+
 async function sweepOne(symbol: string, tf: Timeframe): Promise<void> {
   const sweepStartMs = Date.now();
   const cursor = symbolCursors.get(symbol) ?? null;
@@ -88,8 +94,32 @@ async function sweepOne(symbol: string, tf: Timeframe): Promise<void> {
     log.warn("lifecycleSweeper reeval failed", { symbol, msg: (err as Error).message });
   }
 
+  // F-7 (2026-06-05 fix-effectiveness) — optionally scan outcomes (SL/TP
+  // touch + auto-trail BE+) on 1-minute candles instead of the entry
+  // timeframe. On a 15min entry TF, getCandlesSince only returns CLOSED
+  // 15min bars, so a stop/target touch — or the +1.5R MFE that should arm
+  // the auto-trail — is invisible until the bar closes, up to a 15-minute
+  // lag (the #659 ~40-min BE+ lag). Enabling OUTCOME_SCAN_M1 fetches the
+  // 1min stream so touches/MFE are seen within ~1 min; the reeval (entry/
+  // arm logic) stays on the entry TF. Default off → unchanged behaviour.
+  let outcomeCandles = candles;
+  if (process.env.OUTCOME_SCAN_M1 === "true" && tf !== "1min") {
+    const oCursor = outcomeCursors.get(symbol) ?? null;
+    try {
+      const m1 = await getCandlesSince(symbol, "1min", oCursor, SWEEP_LIMIT);
+      if (m1.length > 0) {
+        outcomeCandles = m1;
+        outcomeCursors.set(symbol, new Date(m1[m1.length - 1].timestamp));
+      }
+    } catch (err) {
+      log.warn("lifecycleSweeper: m1 outcome fetch failed", {
+        symbol, msg: (err as Error).message,
+      });
+    }
+  }
+
   try {
-    const out = await detectOutcomes({ symbol, candles, runId });
+    const out = await detectOutcomes({ symbol, candles: outcomeCandles, runId });
     if (out.closed.length > 0 || out.failed.length > 0) {
       // P0.1: surface detection latency per closed setup. `firstTouchTs`
       // (the exit candle's open) vs `detectedAt` (wall clock) shows how

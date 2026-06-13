@@ -99,6 +99,13 @@ export interface ActiveWatchlistSetup {
     mfeR: number;
     maeR: number;
     barsSinceArm: number;
+    /** F-4 (2026-06-05) — minutes/bars since FILL + management gate.
+     *  `mgmtEligible` is false until >=2 bars AND >=2 min since fill (and
+     *  always false for armed rows): the LLM must not apply MFE-giveback
+     *  closes, BE trails, or partials while it is false. */
+    minutesSinceTrigger: number | null;
+    barsSinceTrigger: number | null;
+    mgmtEligible: boolean;
     pctToStop: number;
     pctToTarget: number | null;
     breached: { stop: boolean; target: boolean };
