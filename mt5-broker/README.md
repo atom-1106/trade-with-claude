@@ -38,14 +38,14 @@ will fail. That's expected — the sidecar runs on the trading host.
 
 ## Configuration (env vars)
 
-| Var | Default | Notes |
-|---|---|---|
-| `MT5_LOGIN` | _(unset)_ | Optional — if set, sidecar logs in explicitly. Otherwise reuses the terminal's current session. |
-| `MT5_PASSWORD` | _(unset)_ | Required if `MT5_LOGIN` is set. |
-| `MT5_SERVER` | _(unset)_ | Required if `MT5_LOGIN` is set. e.g. `Demo-Server`. |
-| `MT5_PATH` | _(unset)_ | Path to `terminal64.exe`. Optional — only needed if the lib can't find it. |
-| `HOST` | `127.0.0.1` | Bind address. |
-| `PORT` | `8770` | HTTP port. |
+| Var            | Default     | Notes                                                                                           |
+| -------------- | ----------- | ----------------------------------------------------------------------------------------------- |
+| `MT5_LOGIN`    | _(unset)_   | Optional — if set, sidecar logs in explicitly. Otherwise reuses the terminal's current session. |
+| `MT5_PASSWORD` | _(unset)_   | Required if `MT5_LOGIN` is set.                                                                 |
+| `MT5_SERVER`   | _(unset)_   | Required if `MT5_LOGIN` is set. e.g. `Demo-Server`.                                             |
+| `MT5_PATH`     | _(unset)_   | Path to `terminal64.exe`. Optional — only needed if the lib can't find it.                      |
+| `HOST`         | `127.0.0.1` | Bind address.                                                                                   |
+| `PORT`         | `8770`      | HTTP port.                                                                                      |
 
 ## Run
 
@@ -110,19 +110,19 @@ All responses share a common envelope:
 { "ok": false, "error": { "code": "INVALID_STOPS", "message": "...", "mt5_retcode": 10016 } }
 ```
 
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | Liveness + account snapshot |
-| GET | `/symbol/{symbol}` | Tick size/value, lot step, stops level, trade mode |
-| POST | `/order/place` | Place pending or market order (idempotent by `magic`+`comment`) |
-| POST | `/order/modify` | Modify pending price/SL/TP/expiry |
-| POST | `/order/cancel` | Cancel pending order |
-| POST | `/position/modify` | Modify open position SL/TP |
-| POST | `/position/close` | Close position (full or partial via `volume`) |
-| GET | `/order/{ticket}` | Order state (pending/filled/cancelled/expired) |
-| GET | `/position/{ticket}` | Position state + current PnL |
-| GET | `/orders?magic=N` | List pending orders by magic |
-| GET | `/positions?magic=N` | List open positions by magic |
+| Method | Path                 | Purpose                                                         |
+| ------ | -------------------- | --------------------------------------------------------------- |
+| GET    | `/health`            | Liveness + account snapshot                                     |
+| GET    | `/symbol/{symbol}`   | Tick size/value, lot step, stops level, trade mode              |
+| POST   | `/order/place`       | Place pending or market order (idempotent by `magic`+`comment`) |
+| POST   | `/order/modify`      | Modify pending price/SL/TP/expiry                               |
+| POST   | `/order/cancel`      | Cancel pending order                                            |
+| POST   | `/position/modify`   | Modify open position SL/TP                                      |
+| POST   | `/position/close`    | Close position (full or partial via `volume`)                   |
+| GET    | `/order/{ticket}`    | Order state (pending/filled/cancelled/expired)                  |
+| GET    | `/position/{ticket}` | Position state + current PnL                                    |
+| GET    | `/orders?magic=N`    | List pending orders by magic                                    |
+| GET    | `/positions?magic=N` | List open positions by magic                                    |
 
 ## Idempotency
 
@@ -136,22 +136,22 @@ same comment. If found, the response is `ok=false` with
 
 ## Error codes (canonical)
 
-| Code | Meaning | Retryable? |
-|---|---|---|
-| `MT5_NOT_CONNECTED` | Terminal not running or login failed | yes (after operator action) |
-| `SYMBOL_NOT_FOUND` | Unknown symbol | no |
-| `SYMBOL_NOT_VISIBLE` | Symbol exists but not in Market Watch | no — caller should add it |
-| `INSUFFICIENT_MARGIN` | Not enough free margin | no |
-| `INVALID_STOPS` | SL/TP too close, or invalid price | no |
-| `INVALID_VOLUME` | Lots outside `[min_lot, max_lot]` or partial > position size | no |
-| `MARKET_CLOSED` | Symbol not currently tradable | retry after market open |
-| `REQUOTE` | Price moved during execution | yes (transient) |
-| `TIMEOUT` | Server connection lost mid-request | yes |
-| `IDEMPOTENT_HIT` | Existing order/position already matches client_order_id | no — treat as success |
-| `ORDER_NOT_FOUND` | ticket not found among pending or history | no |
-| `POSITION_NOT_FOUND` | ticket not found among open positions | no |
-| `REJECTED` | Generic broker rejection (with `mt5_retcode`) | inspect retcode |
-| `INTERNAL` | Sidecar bug | no |
+| Code                  | Meaning                                                      | Retryable?                  |
+| --------------------- | ------------------------------------------------------------ | --------------------------- |
+| `MT5_NOT_CONNECTED`   | Terminal not running or login failed                         | yes (after operator action) |
+| `SYMBOL_NOT_FOUND`    | Unknown symbol                                               | no                          |
+| `SYMBOL_NOT_VISIBLE`  | Symbol exists but not in Market Watch                        | no — caller should add it   |
+| `INSUFFICIENT_MARGIN` | Not enough free margin                                       | no                          |
+| `INVALID_STOPS`       | SL/TP too close, or invalid price                            | no                          |
+| `INVALID_VOLUME`      | Lots outside `[min_lot, max_lot]` or partial > position size | no                          |
+| `MARKET_CLOSED`       | Symbol not currently tradable                                | retry after market open     |
+| `REQUOTE`             | Price moved during execution                                 | yes (transient)             |
+| `TIMEOUT`             | Server connection lost mid-request                           | yes                         |
+| `IDEMPOTENT_HIT`      | Existing order/position already matches client_order_id      | no — treat as success       |
+| `ORDER_NOT_FOUND`     | ticket not found among pending or history                    | no                          |
+| `POSITION_NOT_FOUND`  | ticket not found among open positions                        | no                          |
+| `REJECTED`            | Generic broker rejection (with `mt5_retcode`)                | inspect retcode             |
+| `INTERNAL`            | Sidecar bug                                                  | no                          |
 
 ## Magic number registry
 
@@ -159,10 +159,10 @@ To prevent reconciliation crossing environments, each deployment uses a
 distinct magic number. Add new ones here and wire them via
 `MT5_BROKER_MAGIC` on the agent side.
 
-| Magic | Environment |
-|---|---|
-| `420691` | prod |
-| `420692` | demo |
+| Magic    | Environment                                          |
+| -------- | ---------------------------------------------------- |
+| `420691` | prod                                                 |
+| `420692` | demo                                                 |
 | `420693` | integration-test (`scripts/mt5-integration-test.ts`) |
 
 ## Tests

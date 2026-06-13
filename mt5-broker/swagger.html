@@ -1,53 +1,63 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>MT5 Broker Sidecar — API Reference</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css" />
-  <style>
-    body { margin: 0; background: #fafafa; }
-    .topbar { display: none; }
-    .swagger-ui .info { margin: 24px 0; }
-  </style>
-</head>
-<body>
-  <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js" crossorigin></script>
-  <script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-standalone-preset.js" crossorigin></script>
-  <script>
-    /*
-     * Standalone Swagger UI — loads the static openapi.json snapshot.
-     *
-     * Open this file directly in a browser (file://) or serve the folder
-     * via any static server (e.g. `python -m http.server` from mt5-broker/).
-     * No running sidecar required. The "Try it out" feature will only work
-     * against a live sidecar at http://127.0.0.1:8770.
-     */
-    window.onload = function () {
-      window.ui = SwaggerUIBundle({
-        url: './openapi.json',
-        dom_id: '#swagger-ui',
-        deepLinking: true,
-        presets: [
-          SwaggerUIBundle.presets.apis,
-          SwaggerUIStandalonePreset
-        ],
-        plugins: [
-          SwaggerUIBundle.plugins.DownloadUrl
-        ],
-        layout: 'BaseLayout',
-        tryItOutEnabled: true,
-        // Default the "server" base URL for Try-It-Out so requests hit the
-        // local sidecar.
-        servers: [{ url: 'http://127.0.0.1:8770', description: 'Local sidecar' }],
-        defaultModelsExpandDepth: 1,
-        defaultModelExpandDepth: 2,
-        docExpansion: 'list',
-        filter: true,
-        persistAuthorization: true
-      });
-    };
-  </script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <title>MT5 Broker Sidecar — API Reference</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css" />
+    <style>
+      body {
+        margin: 0;
+        background: #fafafa;
+      }
+      .topbar {
+        display: none;
+      }
+      .swagger-ui .info {
+        margin: 24px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="swagger-ui"></div>
+    <script
+      src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"
+      crossorigin></script>
+    <script
+      src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-standalone-preset.js"
+      crossorigin></script>
+    <script>
+      /*
+       * Standalone Swagger UI — loads the static openapi.json snapshot.
+       *
+       * Open this file directly in a browser (file://) or serve the folder
+       * via any static server (e.g. `python -m http.server` from mt5-broker/).
+       * No running sidecar required. The "Try it out" feature will only work
+       * against a live sidecar at http://127.0.0.1:8770.
+       */
+      window.onload = function () {
+        window.ui = SwaggerUIBundle({
+          url: "./openapi.json",
+          dom_id: "#swagger-ui",
+          deepLinking: true,
+          presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+          plugins: [SwaggerUIBundle.plugins.DownloadUrl],
+          layout: "BaseLayout",
+          tryItOutEnabled: true,
+          // Default the "server" base URL for Try-It-Out so requests hit the
+          // local sidecar.
+          servers: [
+            { url: "http://127.0.0.1:8770", description: "Local sidecar" },
+          ],
+          defaultModelsExpandDepth: 1,
+          defaultModelExpandDepth: 2,
+          docExpansion: "list",
+          filter: true,
+          persistAuthorization: true,
+        });
+      };
+    </script>
+  </body>
 </html>

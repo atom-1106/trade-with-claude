@@ -76,6 +76,7 @@ type SetupBrokerState = {
 ```
 
 Why JSONB and not a side table:
+
 - 1:1 relationship with setups — no need for joins.
 - Query patterns are setup-scoped (open by setupId, list-by-status).
 - A separate `setup_brokers` table is preferable only if we add per-setup
@@ -86,6 +87,7 @@ Why JSONB and not a side table:
 ### Create — `proposeSetup` (status `armed`)
 
 After `insertSetup` returns, call `brokerService.placeForSetup(setupId)`:
+
 1. Read setup row (entry/stop/target/direction/symbol).
 2. `getSymbolSpec` → `sizeOrder` from `risk_target_usd`.
 3. `placeOrder({ side: <direction>_limit, clientOrderId: setupId, magic })`.
@@ -98,6 +100,7 @@ After `insertSetup` returns, call `brokerService.placeForSetup(setupId)`:
 ### Update — `mutateSetup action=update`
 
 Existing flow already calls `updateSetupColumns`. Extend to:
+
 - If `payload.broker.ticket` exists AND status is `armed` → `modifyOrder`.
 - If status is `triggered_open` → `modifyPosition` (only SL/TP fields — entry
   is locked).
@@ -114,6 +117,7 @@ Existing flow already calls `updateSetupColumns`. Extend to:
 
 Today, `agentSetupReevaluator.entryTouched` polls candles and flips
 `armed → triggered_open` when a candle wick crosses entry. With broker fills:
+
 - Replace polling with broker-side `IS_FILLED` notification (sidecar exposes
   `/orders/{ticket}` returning `state="filled"` — long-poll or websocket
   upgrade).
@@ -123,6 +127,7 @@ Today, `agentSetupReevaluator.entryTouched` polls candles and flips
 ### Outcome detection — replace candle-based heuristic
 
 Today, `outcomeJob` walks candles to detect SL/TP hits. With brokers:
+
 - Subscribe to position-closed events.
 - Compute realised PnL directly from the broker (no slippage estimation).
 - `closeSource = "broker"` instead of `"candle"`.
@@ -130,6 +135,7 @@ Today, `outcomeJob` walks candles to detect SL/TP hits. With brokers:
 ## Reconciliation cron
 
 Runs every 30s alongside `worker/keepalive`:
+
 1. `listOrdersByMagic(MT5_BROKER_MAGIC)` → set of (ticket → lots).
 2. `listPositionsByMagic(MT5_BROKER_MAGIC)` → set of (ticket → lots).
 3. Query DB: setups with `status IN ('armed', 'triggered_open')` AND
@@ -143,11 +149,11 @@ Runs every 30s alongside `worker/keepalive`:
 
 ## Test environments
 
-| Env | Magic | MT5 account | Sidecar host |
-|---|---|---|---|
-| local-dev | `420692` | demo (Forex.com or similar) | this Windows host |
-| integration-test | `420693` | demo (separate account) | CI-on-Windows runner |
-| prod | `420691` | live | dedicated server next to MT5 |
+| Env              | Magic    | MT5 account                 | Sidecar host                 |
+| ---------------- | -------- | --------------------------- | ---------------------------- |
+| local-dev        | `420692` | demo (Forex.com or similar) | this Windows host            |
+| integration-test | `420693` | demo (separate account)     | CI-on-Windows runner         |
+| prod             | `420691` | live                        | dedicated server next to MT5 |
 
 Magics never overlap so reconciliation by magic is environment-isolated.
 
