@@ -64,6 +64,11 @@ Get-Content .worker.err.log -Tail 20
 ```powershell
 cd e:\ClaudeCode\claude-code-main\trading-agent
 .\stop-all.ps1
+
+# MT5 sidecar (if running) — not stopped by stop-all.ps1
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+  Where-Object { $_.CommandLine -match 'mt5_broker' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force; Write-Host "Stopped MT5 broker PID $($_.ProcessId)" }
 ```
 
 ---
@@ -698,11 +703,14 @@ manually (or in a separate terminal) whenever you use live execution.
 3. Set sidecar URL (default `http://127.0.0.1:8770`), magic number, timeout.
 4. Click **Test Connection** on the MT5 Broker Sidecar sub-card.
 5. Configure execution knobs (visible when enabled):
-   - **Risk USD per Trade (SL$)** — lot sizing budget per setup
-   - **Session Loss Cap (USD)** — auto-OFF when magic-filtered session P/L breaches cap
+   - **Risk USD per Trade (SL$)** — default lot-sizing budget (`MT5_RISK_USD`, default 25)
+   - **Risk USD by Symbol JSON** — per-symbol overrides, e.g. `{"BTC/USD":15,"XAU/USD":15}`
+   - **Session Loss Cap (USD)** — auto-OFF when magic-filtered session P/L breaches cap (default 100)
    - **Max Drift (pips)** — fail closed if TwelveData↔MT5 basis exceeds this at place/modify
    - **Atlas Ref Max Age (ms)** — reject drift if Redis candle reference is stale
-   - **Symbol Alias JSON** — map Atlas symbols to broker symbols, e.g. `{"EUR/USD":"EURUSD"}`
+   - **Drift Timeframes** — comma list for multi-bar offset average (default `5min,15min,1h`)
+   - **Tool Gate Shape Max Age (ms)** — when live ON, fall back to MT5 tick if Redis snapshot is stale (default 300000)
+   - **Symbol Alias JSON** — map Atlas symbols to broker symbols, e.g. `{"EUR/USD":"EURUSD","BTC/USD":"BTCUSD"}`
 6. Set **MT5 Live Execution Enabled** to `true` and save.
 
 Saving the toggle runs a dedicated handler (not a plain config write):
@@ -722,7 +730,7 @@ It polls `GET /api/broker/execution-panel` every 10s while the Config tab is ope
 | Setup **created** (armed) | `brokerService.placeForSetup` — drift-translated pending order on MT5 |
 | Setup **updated** | `modifyOrder` (armed) or `modifyPosition` (triggered_open) |
 | Setup **cancelled** / reevaluator expiry | `cancelOrder` on pending ticket |
-| Manual bail (triggered_open) | `closePosition` at market; broker fill price used for outcome |
+| Manual bail (triggered_open) | `closePosition` on MT5; lineage may record candle-based exit first — reconciler/`close-deal` path is authoritative for SL/TP broker exits |
 | **Fill** | 30s reconciler → `triggered_open` (candle entry touch disabled) |
 | **Exit** | Reconciler → `closed` via `/position/{ticket}/close-deal` fill price (candle outcome job disabled) |
 | **Toggle OFF** | Cancels **pending** agent orders only; **open positions keep running** |
@@ -738,8 +746,12 @@ tick mid is still read for limit/stop order-side selection only.
 ### 10e. Verify live execution wiring
 
 ```powershell
-# Sidecar + account
+# Sidecar health + account
+Invoke-WebRequest http://127.0.0.1:8770/health -UseBasicParsing
 Invoke-WebRequest "http://127.0.0.1:8770/account/pnl-summary?magic=420692" -UseBasicParsing
+
+# Close-deal route (fake ticket → CLOSE_DEAL_NOT_FOUND proves endpoint is live)
+Invoke-WebRequest "http://127.0.0.1:8770/position/999999/close-deal?magic=420692" -UseBasicParsing
 
 # Dashboard execution panel API (requires toggle ON)
 Invoke-WebRequest http://localhost:9103/api/broker/execution-panel -UseBasicParsing
@@ -750,7 +762,16 @@ psql -h localhost -p 5434 -U trading -d trading -c `
   "SELECT action, result, ts FROM broker_action_log ORDER BY ts DESC LIMIT 10"
 ```
 
-Worker log markers: `brokerReconciler`, `mt5.session_loss_cap_breached`, `payload.broker.lastError`.
+End-to-end lifecycle script (toggle OFF = plumbing only; ON + market hours = real tickets):
+
+```powershell
+cd e:\ClaudeCode\claude-code-main\trading-agent
+npx tsx scripts/mt5-lifecycle-walkthrough.ts
+# Optional: $env:MT5_LIFECYCLE_SYMBOL='BTC/USD'
+```
+
+Worker log markers: `brokerReconciler`, `brokerReconciler.close_deal_pending`,
+`mt5.session_loss_cap_breached`, `placeForSetup.lots_capped_at_max`, `payload.broker.lastError`.
 
 ### 10f. Troubleshooting (MT5)
 
@@ -762,6 +783,8 @@ Worker log markers: `brokerReconciler`, `mt5.session_loss_cap_breached`, `payloa
 | Pending orders after OFF | Expected on first OFF if sidecar was down — toggle OFF again or cancel manually in MT5 |
 | Cap auto-OFF | Session P/L = magic-filtered realized + unrealized only; re-enable manually to reset counter |
 | `INVALID_STOPS` / `INSUFFICIENT_MARGIN` | Setup cancelled with `broker_rejected`; fix geometry or margin, re-arm |
+| Lots capped at broker max | `placeForSetup.lots_capped_at_max` in worker log — order still placed at `max_lot`; lower `MT5_RISK_USD` or widen stop |
+| Setup closed but wrong exit price | Ensure sidecar has `/position/{ticket}/close-deal`; if log shows `close_deal_pending`, wait for next reconciler tick |
 | Stale walkthrough setups block M8 | `npx tsx scripts/cleanup-walkthrough-setups.ts` |
 | `missing_broker_alias` on toggle ON | Add symbol to `MT5_SYMBOL_ALIAS_JSON` or use standard `EUR/USD`→`EURUSD` compact form |
 
@@ -774,6 +797,11 @@ Worker log markers: `brokerReconciler`, `mt5.session_loss_cap_breached`, `payloa
 ```powershell
 cd e:\ClaudeCode\claude-code-main\trading-agent
 .\stop-all.ps1
+
+# MT5 sidecar (optional — not covered by stop-all.ps1)
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+  Where-Object { $_.CommandLine -match 'mt5_broker' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
 # Infra services keep running (Postgres, Memurai/Podman Redis). To stop FalkorDB:
 cd docker
@@ -805,6 +833,11 @@ cd e:\ClaudeCode\claude-code-main\trading-agent
 npm run build
 .\stop-all.ps1
 .\start-all.ps1
+
+# If you changed mt5-broker/ Python code, restart the sidecar too:
+cd e:\ClaudeCode\claude-code-main\mt5-broker
+# stop python mt5_broker process (see Quick restart → Stop), then:
+.\start-broker.ps1
 ```
 
 Or use `.\start-all.ps1 -Dev` during active development.
