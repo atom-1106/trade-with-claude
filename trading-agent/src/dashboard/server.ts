@@ -281,6 +281,17 @@ export function createMainDashboardHandler(opts: MainDashboardOptions) {
           const key = String(body.key ?? "");
           const value = body.value == null ? "" : String(body.value);
           if (!key) { sendJson(res, 400, { error: "missing_key" }); return; }
+          if (key === "MT5_LIVE_EXECUTION_ENABLED") {
+            const { handleLiveExecutionToggle } = await import("./brokerLiveExecution.js");
+            const enabled = /^(1|true|yes|on)$/i.test(value.trim());
+            const result = await handleLiveExecutionToggle(enabled);
+            if (!result.ok) {
+              sendJson(res, 400, { ok: false, key, error: result.error ?? "toggle_failed" });
+              return;
+            }
+            sendJson(res, 200, { ok: true, key, origin: "overlay", restartRequired: false });
+            return;
+          }
           if (opts.configStore && opts.configStore.overlayPath) {
             const result = applyUpdate(key, value, opts.configStore);
             if (!result.ok) { sendJson(res, 400, result); return; }
@@ -314,6 +325,47 @@ export function createMainDashboardHandler(opts: MainDashboardOptions) {
           sendJson(res, 200, { entries });
         } catch (e) {
           sendJson(res, 500, { error: "config_audit_read_failed", message: e instanceof Error ? e.message : String(e) });
+        }
+        return;
+      }
+
+      if (method === "POST" && path === "/api/mt5/test") {
+        try {
+          const raw = await readBody(req);
+          const body = raw ? JSON.parse(raw) : {};
+          const { handleMt5Test } = await import("./brokerLiveExecution.js");
+          const result = await handleMt5Test(body);
+          sendJson(res, result.ok ? 200 : 400, result);
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+        return;
+      }
+
+      if (method === "GET" && path === "/api/broker/execution-panel") {
+        try {
+          const { getExecutionPanelPayload } = await import("./brokerLiveExecution.js");
+          sendJson(res, 200, await getExecutionPanelPayload());
+        } catch (e) {
+          sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+        }
+        return;
+      }
+
+      if (method === "POST" && path === "/api/broker/live-execution") {
+        try {
+          const raw = await readBody(req);
+          const body = raw ? JSON.parse(raw) : {};
+          const enabled = body.enabled === true || /^(1|true|yes|on)$/i.test(String(body.enabled ?? ""));
+          const { handleLiveExecutionToggle } = await import("./brokerLiveExecution.js");
+          const result = await handleLiveExecutionToggle(enabled);
+          if (!result.ok) {
+            sendJson(res, 400, result);
+            return;
+          }
+          sendJson(res, 200, { ok: true, enabled });
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) });
         }
         return;
       }

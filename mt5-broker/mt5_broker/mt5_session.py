@@ -206,6 +206,7 @@ def account_info() -> dict[str, Any] | None:
     return {
         "login": int(info.login),
         "server": str(info.server),
+        "name": str(info.name) if getattr(info, "name", None) else None,
         "currency": str(info.currency),
         "balance": float(info.balance),
         "equity": float(info.equity),

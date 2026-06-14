@@ -27,6 +27,8 @@ import type {
   SymbolTick,
   Timeframe,
   CandlesResponse,
+  PnlSummaryResponse,
+  PositionCloseDeal,
 } from "./types.js";
 
 export interface Mt5ClientConfig {
@@ -126,6 +128,16 @@ export class Mt5Client {
     );
   }
 
+  getPositionCloseDeal(
+    ticket: number,
+    magic: number,
+  ): Promise<BrokerResult<PositionCloseDeal>> {
+    const qs = new URLSearchParams({ magic: String(magic) });
+    return this.req<any>("GET", `/position/${ticket}/close-deal?${qs}`).then((r) =>
+      mapOk(r, fromSnakeCloseDeal),
+    );
+  }
+
   listOrdersByMagic(magic: number): Promise<BrokerResult<{ orders: OrderInfo[] }>> {
     return this.req<{ orders: OrderInfo[] }>("GET", `/orders?magic=${magic}`).then((r) =>
       mapOk(r, (d) => ({ orders: d.orders.map(fromSnakeOrder) })),
@@ -136,6 +148,54 @@ export class Mt5Client {
     return this.req<{ positions: PositionInfo[] }>("GET", `/positions?magic=${magic}`).then((r) =>
       mapOk(r, (d) => ({ positions: d.positions.map(fromSnakePosition) })),
     );
+  }
+
+  getOrderByClientId(
+    magic: number,
+    clientOrderId: string,
+  ): Promise<BrokerResult<OrderInfo>> {
+    const qs = new URLSearchParams({
+      magic: String(magic),
+      client_order_id: clientOrderId,
+    });
+    return this.req<OrderInfo>("GET", `/order/by-client-id?${qs}`).then((r) =>
+      mapOk(r, fromSnakeOrder),
+    );
+  }
+
+  getPositionByClientId(
+    magic: number,
+    clientOrderId: string,
+  ): Promise<BrokerResult<PositionInfo>> {
+    const qs = new URLSearchParams({
+      magic: String(magic),
+      client_order_id: clientOrderId,
+    });
+    return this.req<PositionInfo>("GET", `/position/by-client-id?${qs}`).then((r) =>
+      mapOk(r, fromSnakePosition),
+    );
+  }
+
+  getPnlSummary(
+    magic: number,
+    sessionFrom?: string,
+  ): Promise<BrokerResult<PnlSummaryResponse>> {
+    const qs = new URLSearchParams({ magic: String(magic) });
+    if (sessionFrom) qs.set("session_from", sessionFrom);
+    return this.req<any>("GET", `/account/pnl-summary?${qs}`).then((r) =>
+      mapOk(r, fromSnakePnlSummary),
+    );
+  }
+
+  async cancelAllPendingByMagic(magic: number): Promise<{ cancelled: number }> {
+    const list = await this.listOrdersByMagic(magic);
+    if (!list.ok) return { cancelled: 0 };
+    let cancelled = 0;
+    for (const o of list.data.orders) {
+      const res = await this.cancelOrder(o.ticket);
+      if (res.ok) cancelled++;
+    }
+    return { cancelled };
   }
 
   // ---- transport ---------------------------------------------------------
@@ -231,6 +291,7 @@ function fromSnakeOrder(o: any): OrderInfo {
     expiresAt: o.expires_at ?? null,
     fillPrice: o.fill_price ?? null,
     fillTime: o.fill_time ?? null,
+    positionId: o.position_id ?? null,
   };
 }
 
@@ -254,6 +315,21 @@ function fromSnakePosition(p: any): PositionInfo {
   };
 }
 
+function fromSnakeCloseDeal(d: any): PositionCloseDeal {
+  return {
+    ticket: d.ticket,
+    positionId: d.position_id,
+    symbol: d.symbol,
+    price: d.price,
+    profit: d.profit,
+    commission: d.commission,
+    swap: d.swap,
+    realizedUsd: d.realized_usd,
+    time: d.time ?? null,
+    magic: d.magic,
+  };
+}
+
 function mapOk<T, U>(r: BrokerResult<T>, fn: (data: T) => U): BrokerResult<U> {
   return r.ok ? { ok: true, data: fn(r.data) } : r;
 }
@@ -266,6 +342,7 @@ function fromSnakeHealth(h: any): HealthResponse {
       ? {
           login: h.account.login,
           server: h.account.server,
+          name: h.account.name ?? null,
           currency: h.account.currency,
           balance: h.account.balance,
           equity: h.account.equity,
@@ -324,6 +401,39 @@ function fromSnakeCandles(d: any): CandlesResponse {
       tickVolume: c.tick_volume,
       spread: c.spread,
       realVolume: c.real_volume,
+    })),
+  };
+}
+
+function fromSnakePnlSummary(d: any): PnlSummaryResponse {
+  const acct = d.account ?? {};
+  const mapBucket = (b: any) => ({
+    realized: Number(b?.realized ?? 0),
+    unrealized: Number(b?.unrealized ?? 0),
+    total: Number(b?.total ?? 0),
+  });
+  return {
+    account: {
+      login: acct.login,
+      server: acct.server,
+      name: acct.name ?? null,
+      currency: acct.currency,
+      balance: acct.balance,
+      equity: acct.equity,
+      margin: acct.margin,
+      marginFree: acct.margin_free,
+      leverage: acct.leverage,
+    },
+    byPeriod: {
+      session: mapBucket(d.by_period?.session),
+      today: mapBucket(d.by_period?.today),
+      week: mapBucket(d.by_period?.week),
+    },
+    bySymbol: (d.by_symbol ?? []).map((s: any) => ({
+      symbol: s.symbol,
+      realized: Number(s.realized ?? 0),
+      unrealized: Number(s.unrealized ?? 0),
+      trades: Number(s.trades ?? 0),
     })),
   };
 }

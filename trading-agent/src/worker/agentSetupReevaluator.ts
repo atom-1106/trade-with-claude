@@ -279,6 +279,10 @@ export async function reevaluateAtlasSetups(
             },
           });
 
+          void import("../broker/brokerService.js").then(({ brokerService }) => {
+            void brokerService.cancelForSetup(row.id, "expired");
+          });
+
           try {
             await deps.publish(channels.setups, {
               kind: "expired",
@@ -395,6 +399,9 @@ export async function reevaluateAtlasSetups(
                 stalenessFloorOverride,
                 floor,
               },
+            });
+            void import("../broker/brokerService.js").then(({ brokerService }) => {
+              void brokerService.cancelForSetup(row.id, "staleness_floor_breached");
             });
             try {
               await deps.publish(channels.setups, {
@@ -532,6 +539,9 @@ export async function reevaluateAtlasSetups(
                 ageMinutes: Math.round(ageMs / 60_000),
               },
             });
+            void import("../broker/brokerService.js").then(({ brokerService }) => {
+              void brokerService.cancelForSetup(row.id, "entry_drift_invalidated");
+            });
             try {
               await deps.publish(channels.setups, {
                 kind: "expired",
@@ -556,6 +566,12 @@ export async function reevaluateAtlasSetups(
       }
 
       if (firedAt) {
+        const { isLiveExecutionEnabled } = await import("../broker/liveExecution.js");
+        if (isLiveExecutionEnabled()) {
+          await deps.patchPayload(row.id, { lastReevalTs: lastSweepTs });
+          continue;
+        }
+
         await deps.patchPayload(row.id, {
           triggered: true,
           triggeredAt: firedAt.timestamp,

@@ -1111,12 +1111,16 @@
     // host groups on a prior render).
     var tdkGroup = document.getElementById("tdk-group");
     var spcGroup = document.getElementById("spc-group");
+    var execPanel = document.getElementById("exec-panel-card");
     var cfgWrap = document.getElementById("cfg-wrap");
     if (tdkGroup && tdkGroup.parentNode) {
       tdkGroup.parentNode.removeChild(tdkGroup);
     }
     if (spcGroup && spcGroup.parentNode) {
       spcGroup.parentNode.removeChild(spcGroup);
+    }
+    if (execPanel && execPanel.parentNode) {
+      execPanel.parentNode.removeChild(execPanel);
     }
     var html = "";
     snap.groups.forEach(function (g) {
@@ -1156,7 +1160,24 @@
       }
     }
 
-    // Set initial values for inputs and bind handlers. Selects/booleans
+    var mt5Body = document.querySelector(
+      '[data-cf-grp="MT5 Live Execution"] > .gbody',
+    );
+    if (execPanel) {
+      var liveOn =
+        CFG_FIELDS_BY_KEY.MT5_LIVE_EXECUTION_ENABLED &&
+        CFG_FIELDS_BY_KEY.MT5_LIVE_EXECUTION_ENABLED.value === "true";
+      execPanel.style.display = liveOn ? "" : "none";
+      if (mt5Body && liveOn) {
+        execPanel.classList.add("nested");
+        mt5Body.insertBefore(execPanel, mt5Body.firstChild);
+        loadExecPanel();
+      } else if (cfgWrap) {
+        execPanel.classList.remove("nested");
+      }
+    }
+
+    // Set initial values for inputs and bind handlers.
     // need value set programmatically because options are emitted without a
     // selected attribute. Text/number inputs are also re-set here as a
     // safety net (the value attribute in HTML covers fresh renders, but if
@@ -1767,6 +1788,66 @@
   function tdkFmtNum(n) {
     if (n == null || isNaN(n)) return "0";
     return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function loadExecPanel() {
+    var body = document.getElementById("exec-panel-body");
+    var status = document.getElementById("exec-panel-status");
+    if (!body) return;
+    fetch("/api/broker/execution-panel")
+      .then(function (r) {
+        return r.json();
+      })
+      .then(function (j) {
+        if (!j.enabled) {
+          if (status) status.textContent = "off";
+          return;
+        }
+        var acct = j.health && j.health.account ? j.health.account : null;
+        var sess = j.pnl && j.pnl.byPeriod ? j.pnl.byPeriod.session : null;
+        if (status) {
+          status.textContent = acct
+            ? acct.login + " @ " + acct.server
+            : j.health && j.health.mt5Connected
+              ? "connected"
+              : "disconnected";
+        }
+        var cap = j.lossCapUsd || 0;
+        var sessPnl = sess ? sess.total : 0;
+        var symRows = (j.pnl && j.pnl.bySymbol ? j.pnl.bySymbol : [])
+          .map(function (s) {
+            return (
+              "<tr><td>" +
+              s.symbol +
+              "</td><td>" +
+              s.realized.toFixed(2) +
+              "</td><td>" +
+              s.unrealized.toFixed(2) +
+              "</td></tr>"
+            );
+          })
+          .join("");
+        body.innerHTML =
+          '<div class="ovgrid">' +
+          '<div><span class="oll">Balance</span><span class="olv">' +
+          (acct ? acct.balance.toFixed(2) : "—") +
+          "</span></div>" +
+          '<div><span class="oll">Equity</span><span class="olv">' +
+          (acct ? acct.equity.toFixed(2) : "—") +
+          "</span></div>" +
+          '<div><span class="oll">Session P/L</span><span class="olv">' +
+          sessPnl.toFixed(2) +
+          " / cap -" +
+          cap +
+          "</span></div>" +
+          "</div>" +
+          '<table class="tdk-table" style="margin-top:10px"><thead><tr><th>Symbol</th><th>Realized</th><th>Unrealized</th></tr></thead><tbody>' +
+          (symRows || '<tr><td colspan="3">—</td></tr>') +
+          "</tbody></table>";
+      })
+      .catch(function () {
+        if (status) status.textContent = "error";
+      });
   }
 
   function loadTdKeys() {
@@ -3388,6 +3469,7 @@
       if (currentView() === "config") {
         loadTdKeys();
         loadSpcProfiles();
+        loadExecPanel();
       }
       if (currentView() === "watchlist") loadWatchlist();
     }, 4000);

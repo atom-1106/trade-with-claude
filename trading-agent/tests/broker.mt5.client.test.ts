@@ -124,6 +124,39 @@ describe("Mt5Client", () => {
     }
   });
 
+  it("getPositionCloseDeal maps close-deal envelope", async () => {
+    let url = "";
+    const fetchImpl = mockFetch([
+      (u) => {
+        url = u;
+        return jsonResponse({
+          ok: true,
+          data: {
+            ticket: 902,
+            position_id: 88,
+            symbol: "EURUSD",
+            price: 1.0830,
+            profit: -20,
+            commission: -0.5,
+            swap: 0,
+            realized_usd: -20.5,
+            time: "2026-06-01T12:00:00+00:00",
+            magic: 420692,
+          },
+        });
+      },
+    ]);
+    const client = makeClient(fetchImpl);
+    const r = await client.getPositionCloseDeal(88, 420692);
+    expect(url).toBe("http://broker.test/position/88/close-deal?magic=420692");
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.data.price).toBe(1.0830);
+      expect(r.data.realizedUsd).toBe(-20.5);
+      expect(r.data.positionId).toBe(88);
+    }
+  });
+
   it("listPositionsByMagic encodes magic in query and maps result", async () => {
     let url = "";
     const fetchImpl = mockFetch([

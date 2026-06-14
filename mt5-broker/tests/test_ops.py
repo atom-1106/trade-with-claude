@@ -351,3 +351,37 @@ def test_get_order_from_history(fake_mt5):
     assert ok and err is None
     assert data["state"] == "filled"
     assert data["fill_price"] == pytest.approx(1.0905)
+
+
+def test_get_position_close_deal_returns_out_fill(fake_mt5):
+    fake_mt5.history_deals.extend([
+        types.SimpleNamespace(
+            ticket=901, position_id=88, symbol="EURUSD", price=1.0850,
+            profit=0.0, commission=0.0, swap=0.0, magic=420692,
+            entry=fake_mt5.DEAL_ENTRY_IN, time=1700000000,
+        ),
+        types.SimpleNamespace(
+            ticket=902, position_id=88, symbol="EURUSD", price=1.0830,
+            profit=-20.0, commission=-0.5, swap=0.0, magic=420692,
+            entry=fake_mt5.DEAL_ENTRY_OUT, time=1700003600,
+        ),
+    ])
+    import mt5_broker.ops as ops
+    ok, data, err = ops.get_position_close_deal(88, 420692)
+    assert ok and err is None
+    assert data["price"] == pytest.approx(1.0830)
+    assert data["realized_usd"] == pytest.approx(-20.5)
+    assert data["ticket"] == 902
+
+
+def test_get_position_close_deal_rejects_open_position(fake_mt5):
+    fake_mt5.positions.append(types.SimpleNamespace(
+        ticket=88, symbol="EURUSD", type=fake_mt5.POSITION_TYPE_BUY,
+        volume=0.1, price_open=1.0850, sl=1.0830, tp=1.0890,
+        price_current=1.0840, profit=-10.0, swap=0.0, magic=420692,
+        comment="atlas:1",
+    ))
+    import mt5_broker.ops as ops
+    ok, data, err = ops.get_position_close_deal(88, 420692)
+    assert not ok and data is None
+    assert err["code"] == "POSITION_STILL_OPEN"

@@ -17,6 +17,7 @@ import {
   bootstrapImportFromFile,
   refreshOverlay,
 } from "../config/dbStore.js";
+import { resolveBrokerSymbol } from "../broker/symbolAlias.js";
 import { runMigrations, closePool } from "../db/timescale.js";
 import { closeRedis } from "../db/redis.js";
 import { backfillSymbol, parseBackfillDaysByTf } from "../ingest/backfill.js";
@@ -27,6 +28,11 @@ import { startNotifier } from "./notifier.js";
 import { startOperatorServer, stopOperatorServer } from "./operator/server.js";
 import { createRealWorkerControl } from "./operator/control.js";
 import { startLifecycleSweeper, stopLifecycleSweeper } from "./lifecycleSweeper.js";
+import { startBrokerReconciler, stopBrokerReconciler } from "../broker/brokerReconciler.js";
+import {
+  auditDriftCandleCoverage,
+  driftTimeframesForBackfill,
+} from "../broker/brokerSymbolConfig.js";
 import { warmupCache } from "../agent/claudeCodeRunner.js";
 import { log } from "../utils/log.js";
 
@@ -55,7 +61,10 @@ async function main(): Promise<void> {
   // Gap-fill backfill on every start (idempotent — does nothing if current).
   // Always sync the full standard set of timeframes so profile switches don't
   // require re-backfilling.
-  const tfs = resolveSyncTimeframes(cfg.PROFILE);
+  const tfs = [...new Set([
+    ...resolveSyncTimeframes(cfg.PROFILE),
+    ...driftTimeframesForBackfill(),
+  ])];
   const daysByTf = parseBackfillDaysByTf(cfg.BACKFILL_DAYS_BY_TF);
   for (const symbol of cfg.symbolList) {
     try {
@@ -80,6 +89,22 @@ async function main(): Promise<void> {
   }
   startScheduler();
   startLifecycleSweeper();
+  startBrokerReconciler();
+
+  if (loadConfig().MT5_LIVE_EXECUTION_ENABLED) {
+    const missing = cfg.symbolList.filter((s) => !resolveBrokerSymbol(s));
+    if (missing.length) {
+      log.warn("mt5.missing_broker_alias", { symbols: missing });
+    }
+    try {
+      const driftWarnings = await auditDriftCandleCoverage(cfg.symbolList);
+      if (driftWarnings.length) {
+        log.warn("mt5.drift_candle_coverage", { warnings: driftWarnings.slice(0, 20) });
+      }
+    } catch (err) {
+      log.warn("mt5.drift_candle_audit_failed", { msg: (err as Error).message });
+    }
+  }
 
   // T9 (2026-05-20) — periodic cache keep-alive. Tools-mode day-3 review
   // showed ~8% cache hit rate because the 5-min idle between ticks evicts
@@ -115,6 +140,7 @@ async function main(): Promise<void> {
     log.info("shutdown signal", { sig });
     await stopScheduler();
     stopLifecycleSweeper();
+    stopBrokerReconciler();
     if (keepaliveTimer) {
       clearInterval(keepaliveTimer);
       keepaliveTimer = null;

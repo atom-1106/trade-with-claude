@@ -720,6 +720,15 @@ const _htmlBody = `
             </div>
           </div>
         </div>
+        <div class="cfggroup nested" id="exec-panel-card" style="display:none">
+          <div class="ghd">
+            <span class="gtitle">MT5 Execution Panel</span>
+            <span class="meta" id="exec-panel-status" style="font-size:11px;color:var(--muted)">—</span>
+          </div>
+          <div class="gbody" id="exec-panel-body">
+            <div class="empty"><div class="ti">Enable live execution to view panel</div></div>
+          </div>
+        </div>
         <div id="cfg-groups">
           <div class="empty"><div class="ti">Loading config registry…</div></div>
         </div>

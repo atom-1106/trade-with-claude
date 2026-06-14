@@ -28,17 +28,10 @@ import type {
 } from "../src/db/queries.js";
 
 // Hermetic gate-shape (2026-06-05): proposeSetup/mutateSetup read
-// `readToolGateShape` DIRECTLY (it is not an injectable dep), and
-// `getRedis()` connects to the REAL Redis. On a machine where the live
-// worker — or a prior tick test in the same fork — has populated the
-// `tool_gate_shape:<symbol>` key, that ambient spot/atr would feed the P7
-// entry-distance gate and flip these tool-wiring tests to `entry_too_far`.
-// Force it null so the unit tests stay deterministic regardless of ambient
-// Redis; gate-shape integration is covered by the worker/gateChain suites.
-vi.mock("../src/worker/gateShapeContext.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/worker/gateShapeContext.js")>();
-  return { ...actual, readToolGateShape: async () => null };
-});
+// `resolveToolGateShape` (Redis snapshot + MT5 tick fallback).
+vi.mock("../src/worker/toolGateShapeResolve.js", () => ({
+  resolveToolGateShape: async () => null,
+}));
 
 function baseProposeArgs(over: Partial<Parameters<typeof proposeSetup>[0]> = {}) {
   return {

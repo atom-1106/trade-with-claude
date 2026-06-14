@@ -42,6 +42,15 @@ npm run build          # skip if you haven't changed code since last build
 Open http://localhost:9103. The worker schedules its first tick within
 `TICK_INTERVAL_MS` (15 min by default in the DB overlay; 5 min in `.env`).
 
+**Using MT5 live execution?** Start the sidecar before enabling the toggle
+(see [§10](#10-optional-mt5-live-execution)):
+
+```powershell
+cd e:\ClaudeCode\claude-code-main\mt5-broker
+.\start-broker.ps1
+Invoke-WebRequest http://127.0.0.1:8770/health -UseBasicParsing
+```
+
 ### 3. Verify
 
 ```powershell
@@ -89,7 +98,7 @@ TwelveData (REST) ──► Worker ──► Postgres (TimescaleDB)
 | Critic triage UI | 9101      | Triage dashboard (proxied by main dashboard)           |
 | Dashboard        | 9103      | Browser UI — config editor, watchlist, postmortems     |
 | Web (Next)       | 3000      | (Optional) richer Next.js frontend in [web/](web/)     |
-| MT5 broker       | 8770      | (Optional) Python FastAPI sidecar for MetaTrader 5     |
+| MT5 broker       | 8770      | (Optional) Python sidecar — live order execution when enabled in dashboard |
 | Postgres         | 5432/5434 | TimescaleDB — candles + analyses + setups + lineage    |
 | Redis            | 6379      | Hot tail, pubsub, lineage stream, rejection ring       |
 | FalkorDB         | 6380      | (Optional) temporal knowledge graph (Graphiti sidecar) |
@@ -637,20 +646,123 @@ Invoke-WebRequest http://localhost:8765/health
 
 ---
 
-## 10. (Optional) MT5 broker sidecar
+## 10. (Optional) MT5 live execution
 
-Standalone Python wrapper for MetaTrader 5. Not yet wired into the live order
-flow — see [docs/mt5-integration-design.md](docs/mt5-integration-design.md).
+Atlas can place real MT5 orders when armed setups are created or mutated.
+Paper/candle lifecycle still runs when live execution is **OFF**; when **ON**,
+broker fill/close events are authoritative (candle trigger and outcome detection
+are disabled).
 
-Prerequisites: MT5 terminal running with a demo account logged in.
+Design reference: [docs/mt5-integration-design.md](docs/mt5-integration-design.md) ·
+Sidecar API: [mt5-broker/README.md](mt5-broker/README.md)
+
+### 10a. Prerequisites
+
+| Requirement | Notes |
+| ----------- | ----- |
+| **Windows** | MT5 terminal + Python sidecar run on Windows only |
+| **MetaTrader 5** | Terminal open, demo or live account logged in |
+| **Python 3.11+** | Shared repo venv (see [§2](#2-clone-and-install)) |
+| **Worker running** | Migration `016_broker_exec_session.sql` applies on worker boot |
+
+Install sidecar deps once:
+
+```powershell
+cd e:\ClaudeCode\claude-code-main
+.\.venv\Scripts\python.exe -m pip install -r mt5-broker\requirements.txt
+```
+
+### 10b. Start the MT5 sidecar
 
 ```powershell
 cd e:\ClaudeCode\claude-code-main\mt5-broker
 .\start-broker.ps1
-Invoke-WebRequest http://127.0.0.1:8770/health
 ```
 
-See [mt5-broker/README.md](mt5-broker/README.md) for full configuration.
+Verify health (`mt5_connected` must be `true` before enabling live execution):
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:8770/health -UseBasicParsing |
+  Select-Object -ExpandProperty Content
+# Expect: {"ok":true,"data":{"ok":true,"mt5_connected":true,"account":{...},...}}
+```
+
+The sidecar is **not** started by `trading-agent/start-all.ps1` — run it
+manually (or in a separate terminal) whenever you use live execution.
+
+### 10c. Enable live execution in the dashboard
+
+1. Open http://localhost:9103 → **Config** tab.
+2. Expand **MT5 Live Execution**.
+3. Set sidecar URL (default `http://127.0.0.1:8770`), magic number, timeout.
+4. Click **Test Connection** on the MT5 Broker Sidecar sub-card.
+5. Configure execution knobs (visible when enabled):
+   - **Risk USD per Trade (SL$)** — lot sizing budget per setup
+   - **Session Loss Cap (USD)** — auto-OFF when magic-filtered session P/L breaches cap
+   - **Max Drift (pips)** — fail closed if TwelveData↔MT5 basis exceeds this at place/modify
+   - **Atlas Ref Max Age (ms)** — reject drift if Redis candle reference is stale
+   - **Symbol Alias JSON** — map Atlas symbols to broker symbols, e.g. `{"EUR/USD":"EURUSD"}`
+6. Set **MT5 Live Execution Enabled** to `true` and save.
+
+Saving the toggle runs a dedicated handler (not a plain config write):
+
+- Pre-flight: sidecar `/health` must report `mt5_connected=true`
+- Starts a new `broker_exec_session` row; session P/L counter resets to 0
+- Worker picks up the flag within ~2s via `loadConfig()` (no restart required)
+
+When live execution is **ON**, the **MT5 Execution Panel** card appears in the
+same config group (balance, equity, session/today/week P/L, by-symbol table).
+It polls `GET /api/broker/execution-panel` every 10s while the Config tab is open.
+
+### 10d. What happens at runtime
+
+| Event | Behavior (live ON) |
+| ----- | ------------------ |
+| Setup **created** (armed) | `brokerService.placeForSetup` — drift-translated pending order on MT5 |
+| Setup **updated** | `modifyOrder` (armed) or `modifyPosition` (triggered_open) |
+| Setup **cancelled** / reevaluator expiry | `cancelOrder` on pending ticket |
+| Manual bail (triggered_open) | `closePosition` at market; broker fill price used for outcome |
+| **Fill** | 30s reconciler → `triggered_open` (candle entry touch disabled) |
+| **Exit** | Reconciler → `closed` from broker (candle SL/TP/outcome job disabled) |
+| **Toggle OFF** | Cancels **pending** agent orders only; **open positions keep running** |
+| **Loss cap hit** | Auto-OFF + cancel pending; never auto-ON; reset only on next manual ON |
+
+Drift translation: at each place/modify, compare **the same bar** on TwelveData (Redis)
+and MT5 at each configured timeframe (`MT5_DRIFT_TIMEFRAMES`, default
+`5min,15min,1h`). For each TF, `offset = MT5_bar_close − TwelveData_bar_close`;
+**drift** = average of offsets. Entry, stop, and target are shifted by that
+average — Atlas signal columns in Postgres are **not** overwritten. Live MT5
+tick mid is still read for limit/stop order-side selection only.
+
+### 10e. Verify live execution wiring
+
+```powershell
+# Sidecar + account
+Invoke-WebRequest "http://127.0.0.1:8770/account/pnl-summary?magic=420692" -UseBasicParsing
+
+# Dashboard execution panel API (requires toggle ON)
+Invoke-WebRequest http://localhost:9103/api/broker/execution-panel -UseBasicParsing
+
+# Recent broker actions (after migration 016)
+$env:PGPASSWORD='trading'
+psql -h localhost -p 5434 -U trading -d trading -c `
+  "SELECT action, result, ts FROM broker_action_log ORDER BY ts DESC LIMIT 10"
+```
+
+Worker log markers: `brokerReconciler`, `mt5.session_loss_cap_breached`, `payload.broker.lastError`.
+
+### 10f. Troubleshooting (MT5)
+
+| Problem | Fix |
+| ------- | --- |
+| Toggle save returns `sidecar_not_connected` | Start `mt5-broker/start-broker.ps1`; confirm MT5 terminal logged in |
+| Orders not placed; setup stays armed | Check `payload.broker.lastError` in DB or execution panel — common: `DRIFT_EXCEEDED`, `STALE_ATLAS_REF`, `SYMBOL_ALIAS_MISSING` |
+| Ghost `triggered_open` / double close | Ensure toggle is ON (disables candle trigger + outcome job) |
+| Pending orders after OFF | Expected on first OFF if sidecar was down — toggle OFF again or cancel manually in MT5 |
+| Cap auto-OFF | Session P/L = magic-filtered realized + unrealized only; re-enable manually to reset counter |
+| `INVALID_STOPS` / `INSUFFICIENT_MARGIN` | Setup cancelled with `broker_rejected`; fix geometry or margin, re-arm |
+| Stale walkthrough setups block M8 | `npx tsx scripts/cleanup-walkthrough-setups.ts` |
+| `missing_broker_alias` on toggle ON | Add symbol to `MT5_SYMBOL_ALIAS_JSON` or use standard `EUR/USD`→`EURUSD` compact form |
 
 ---
 
@@ -822,7 +934,7 @@ e:\ClaudeCode\claude-code-main\
 │   │   └── db/migrations/      # 001–015.sql
 │   └── graphiti-projector/     # Python sidecar (native or Docker)
 ├── web/                        # Optional Next.js UI on port 3000
-├── mt5-broker/                 # Optional MT5 Python sidecar on port 8770
+├── mt5-broker/                 # MT5 Python sidecar (port 8770) + live execution API
 ├── docs/                       # Architecture & deep-dive notes
 ├── graphify-out/               # Graphify codebase KG (graph.json, GRAPH_REPORT.md)
 ├── .graphifyignore             # Graphify scan exclusions
@@ -855,6 +967,9 @@ e:\ClaudeCode\claude-code-main\
 - **New gates**: see [trading-agent/src/worker/agentSetupPersistence.ts](trading-agent/src/worker/agentSetupPersistence.ts).
 - **Integration tests**: [integration-tests.ps1](integration-tests.ps1) and
   `trading-agent/tests/` for unit/integration coverage.
+- **MT5 live execution**: [§10](#10-optional-mt5-live-execution),
+  [docs/mt5-integration-design.md](docs/mt5-integration-design.md),
+  `trading-agent/src/broker/` (`brokerService.ts`, `driftTranslate.ts`).
 
 ---
 
@@ -1027,8 +1142,8 @@ Do **not** commit: `graphify-out/cost.json`, `graphify-out/cache/` (in
 ---
 
 **Last verified**: 2026-06-10 on Windows 11 with Postgres 18 (:5434), Memurai
-(:6379), Podman (`trading-falkordb`), native Node processes, Graphiti
-projector (:8765), and Graphify 0.8.36 (`graphify-out/` ~19k nodes). If a
-default value here disagrees with [trading-agent/src/config/env.ts](trading-agent/src/config/env.ts)
+(:6379), Podman FalkorDB (:6380), MT5 live execution (sidecar :8770, migration
+016), Graphiti projector (:8765), and Graphify ~20k-node graph. If a default
+value here disagrees with [trading-agent/src/config/env.ts](trading-agent/src/config/env.ts)
 or [trading-agent/docker/docker-compose.yml](trading-agent/docker/docker-compose.yml),
 trust the source — and please open a PR fixing this doc.

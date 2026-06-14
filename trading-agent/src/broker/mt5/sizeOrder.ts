@@ -41,10 +41,12 @@ export type SizeOrderResult =
   | {
       ok: true;
       lots: number;
-      /** Actual risk after lot rounding (≤ riskUSD). */
+      /** Actual risk after lot rounding (≤ riskUSD, or higher when capped at max_lot). */
       riskActualUSD: number;
       /** Distance entry→stop expressed in ticks. */
       riskActualTicks: number;
+      /** True when raw sizing exceeded max_lot and lots were capped to max_lot. */
+      cappedAtMaxLot?: boolean;
     }
   | {
       ok: false;
@@ -102,7 +104,13 @@ export function sizeOrder(input: SizeOrderInput): SizeOrderResult {
   const stepped = Math.floor((rawLots + EPS) / spec.lotStep) * spec.lotStep;
   // Re-quantise to avoid 0.30000000000000004-style noise.
   const decimals = lotStepDecimals(spec.lotStep);
-  const lots = Number(stepped.toFixed(decimals));
+  let lots = Number(stepped.toFixed(decimals));
+  let cappedAtMaxLot = false;
+
+  if (lots > spec.maxLot + EPS) {
+    lots = Number(spec.maxLot.toFixed(decimals));
+    cappedAtMaxLot = true;
+  }
 
   if (lots + EPS < spec.minLot) {
     return {
@@ -113,19 +121,13 @@ export function sizeOrder(input: SizeOrderInput): SizeOrderResult {
       )} risk; budget was $${riskUSD.toFixed(2)}`,
     };
   }
-  if (lots > spec.maxLot + EPS) {
-    return {
-      ok: false,
-      reason: "above_max_lot",
-      message: `computed ${lots} exceeds max_lot ${spec.maxLot}`,
-    };
-  }
 
   return {
     ok: true,
     lots,
     riskActualUSD: lots * riskPerLot,
     riskActualTicks: ticks,
+    cappedAtMaxLot: cappedAtMaxLot || undefined,
   };
 }
 

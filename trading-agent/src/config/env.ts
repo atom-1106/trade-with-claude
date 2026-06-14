@@ -332,6 +332,30 @@ const Schema = z.object({
    *  420693=integration-test. Reconciliation filters by this magic. */
   MT5_BROKER_MAGIC: z.coerce.number().int().nonnegative().default(420692),
 
+  /** Master toggle: when true, armed setups place/modify/cancel on MT5. */
+  MT5_LIVE_EXECUTION_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .transform((v) => (typeof v === "boolean" ? v : /^(1|true|yes|on)$/i.test(String(v).trim())))
+    .default(false),
+  /** SL$ risk budget per trade → passed to sizeOrder(). */
+  MT5_RISK_USD: z.coerce.number().positive().default(25),
+  /** Optional per-symbol risk override JSON, e.g. {"BTC/USD":15,"XAU/USD":15}. */
+  MT5_RISK_USD_BY_SYMBOL_JSON: z.string().default('{"BTC/USD":15,"XAU/USD":15}'),
+  /** Max session loss (USD) while toggle ON; auto-OFF when breached. */
+  MT5_SESSION_LOSS_CAP_USD: z.coerce.number().positive().default(100),
+  /** Fail closed if |drift| exceeds this many pips at place/modify. */
+  MT5_MAX_DRIFT_PIPS: z.coerce.number().positive().default(8),
+  /** Reject drift if TwelveData ref candle is older than this (ms). */
+  MT5_ATLAS_REF_MAX_AGE_MS: z.coerce.number().int().positive().default(120_000),
+  /** Comma-separated Atlas timeframes for feed-offset drift (same-bar MT5 vs TwelveData). */
+  MT5_DRIFT_TIMEFRAMES: z.string().default("5min,15min,1h"),
+  /** Max age (ms) for Redis tool_gate_shape before M8/M9 falls back to MT5 tick spot. */
+  MT5_TOOL_GATE_SHAPE_MAX_AGE_MS: z.coerce.number().int().positive().default(300_000),
+  /** JSON map Atlas symbol → broker symbol. */
+  MT5_SYMBOL_ALIAS_JSON: z.string().default(
+    '{"EUR/USD":"EURUSD","GBP/USD":"GBPUSD","USD/JPY":"USDJPY","GBP/JPY":"GBPJPY","AUD/USD":"AUDUSD","USD/CAD":"USDCAD","USD/CHF":"USDCHF","NZD/USD":"NZDUSD","BTC/USD":"BTCUSD","XAU/USD":"XAUUSD"}',
+  ),
+
   // Misc
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   NODE_ENV: z.string().default("development"),

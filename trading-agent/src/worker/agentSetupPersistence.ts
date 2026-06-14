@@ -465,6 +465,10 @@ export async function persistArmedSetups(
         },
       });
 
+      void import("../broker/brokerService.js").then(({ brokerService }) => {
+        void brokerService.placeForSetup(setupId).catch(() => {});
+      });
+
       try {
         await deps.publish(channels.setups, {
           kind: "armed",

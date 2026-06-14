@@ -67,9 +67,9 @@ import { evaluateOutcome } from "../../agent/postmortem/outcomeJob.js";
 import { getPool } from "../../db/timescale.js";
 import { log } from "../../utils/log.js";
 import {
-  readToolGateShape,
   buildStretchAndZoneBand,
 } from "../../worker/gateShapeContext.js";
+import { resolveToolGateShape } from "../../worker/toolGateShapeResolve.js";
 import { checkSessionFilter } from "../circuit-breakers/index.js";
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -496,7 +496,7 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
   // R3/R4 stretch+zone-band helpers so auto-shaping fires the same way
   // it does in envelope mode. A miss (legacy worker, slow Redis, etc.)
   // falls back to the previous empty/null context.
-  const shape = await readToolGateShape(args.symbol);
+  const shape = await resolveToolGateShape(args.symbol);
   const { stretchCandidates: _stretchCandidates, findZoneBand: _findZoneBand, lookupRef: _lookupRef } =
     shape
       ? buildStretchAndZoneBand(shape.evidence, shape.htfHighs, shape.htfLows)
@@ -693,6 +693,10 @@ export async function proposeSetup(args: ProposeSetupArgs): Promise<ToolResponse
         },
       },
     },
+  });
+
+  void import("../../broker/brokerService.js").then(({ brokerService }) => {
+    void brokerService.placeForSetup(setupId).catch(() => {});
   });
 
   // Publish for dashboard/SSE bridge.
@@ -982,11 +986,20 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
         earlyCancelOutcome,
         wastedProposalCycle,
         proposalLifespanMs,
-      },
-    });
-    try {
-      await deps.publish(channels.setups, {
-        kind: useClosedEventKind ? "closed" : "cancelled",
+    },
+  });
+
+  void import("../../broker/brokerService.js").then(({ brokerService }) => {
+    if (useClosedEventKind) {
+      void brokerService.closeForSetup(setupIdNum, args.reason);
+    } else {
+      void brokerService.cancelForSetup(setupIdNum, args.reason);
+    }
+  });
+
+  try {
+    await deps.publish(channels.setups, {
+      kind: useClosedEventKind ? "closed" : "cancelled",
         source: "llm_agent_tool",
         id: setupIdNum,
         symbol: summary.symbol,
@@ -1076,7 +1089,7 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
     // T12 (2026-05-21) — also hydrate auto-shaping context on the
     // re-gate path so M9 patches can benefit from R3/R4/R8 the same
     // way M8 proposals do.
-    const mutateShape = await readToolGateShape(summary.symbol);
+    const mutateShape = await resolveToolGateShape(summary.symbol);
     const { stretchCandidates: _mutateStretch, findZoneBand: _mutateFindZoneBand, lookupRef: _mutateLookupRef } =
       mutateShape
         ? buildStretchAndZoneBand(mutateShape.evidence, mutateShape.htfHighs, mutateShape.htfLows)
@@ -1360,6 +1373,11 @@ export async function mutateSetup(args: MutateSetupArgs): Promise<ToolResponse> 
       appliedPayloadPatch: payloadPatch,
     },
   });
+
+  void import("../../broker/brokerService.js").then(({ brokerService }) => {
+    void brokerService.modifyForSetup(setupIdNum);
+  });
+
   try {
     await deps.publish(channels.setups, {
       kind: "updated",

@@ -507,6 +507,20 @@ export async function applySetupMutations(
         },
       });
 
+      if (m.action === "cancel") {
+        void import("../broker/brokerService.js").then(({ brokerService }) => {
+          if (row.status === "triggered_open") {
+            void brokerService.closeForSetup(row.id, m.reason ?? "agent_cancel");
+          } else {
+            void brokerService.cancelForSetup(row.id, m.reason ?? "agent_cancel");
+          }
+        });
+      } else if (m.action === "update") {
+        void import("../broker/brokerService.js").then(({ brokerService }) => {
+          void brokerService.modifyForSetup(row.id);
+        });
+      }
+
       // Snapshot pre-mutation values so the notifier can render a
       // before → after diff without an extra DB hit. Computes pre-rr from
       // the row's entry/stop/target when the column is absent in RawSetupRow.

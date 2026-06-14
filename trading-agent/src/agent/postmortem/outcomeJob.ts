@@ -36,6 +36,7 @@
 
 import { getPool } from "../../db/timescale.js";
 import { appendSetupLineage } from "../../db/setupLineage.js";
+import { isLiveExecutionEnabled } from "../../broker/liveExecution.js";
 import { log } from "../../utils/log.js";
 import type { OHLC } from "../../types.js";
 import type { Outcome } from "./postmortemSchema.js";
@@ -324,7 +325,11 @@ export async function detectOutcomes(
   const deps = getDeps();
   const result: DetectOutcomesResult = { scanned: 0, closed: [], failed: [] };
 
-  // Normalise the sweep window — caller may pass a sequence (preferred)
+  if (isLiveExecutionEnabled()) {
+    return result;
+  }
+
+  // Normalise the sweep window
   // or a single freshest candle (legacy). Sort ascending by time so each
   // candle is evaluated strictly in chronological order — whichever candle
   // first contains SL or TP closes the setup, regardless of how many candles

@@ -123,6 +123,7 @@ class AccountInfo(BaseModel):
 
     login: int
     server: str
+    name: Optional[str] = Field(default=None, description="Account holder display name from MT5.")
     currency: str = Field(description="Account base currency, e.g. `USD`.")
     balance: float
     equity: float = Field(description="Balance + unrealised PnL on open positions.")
@@ -268,6 +269,9 @@ class OrderInfo(BaseModel):
         default=None, description="Populated only when `state=filled`."
     )
     fill_time: Optional[str] = None
+    position_id: Optional[int] = Field(
+        default=None, description="Linked position ticket when state=filled."
+    )
 
 
 class PositionInfo(BaseModel):
@@ -421,4 +425,27 @@ class OrderListEnvelope(BaseModel):
 class PositionListEnvelope(BaseModel):
     ok: bool
     data: Optional[PositionListData] = None
+    error: Optional[BrokerError] = None
+
+
+class PositionCloseDeal(BaseModel):
+    """Closing deal for a fully-closed MT5 position."""
+
+    ticket: int = Field(description="MT5 deal ticket for the closing fill.")
+    position_id: int = Field(description="MT5 position identifier.")
+    symbol: str
+    price: float = Field(description="Fill price of the closing deal.")
+    profit: float
+    commission: float
+    swap: float
+    realized_usd: float = Field(
+        description="profit + commission + swap in account currency."
+    )
+    time: Optional[str] = Field(default=None, description="ISO-8601 UTC close time.")
+    magic: int
+
+
+class PositionCloseDealEnvelope(BaseModel):
+    ok: bool
+    data: Optional[PositionCloseDeal] = None
     error: Optional[BrokerError] = None

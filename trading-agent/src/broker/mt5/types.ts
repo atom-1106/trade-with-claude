@@ -91,6 +91,7 @@ export interface CandlesResponse {
 export interface AccountInfo {
   login: number;
   server: string;
+  name: string | null;
   currency: string;
   balance: number;
   equity: number;
@@ -161,6 +162,8 @@ export interface OrderInfo {
   expiresAt: string | null;
   fillPrice: number | null;
   fillTime: string | null;
+  /** Linked position ticket when state=filled. */
+  positionId: number | null;
 }
 
 export interface PositionInfo {
@@ -179,6 +182,55 @@ export interface PositionInfo {
   comment: string;
   clientOrderId: string | null;
   openTime: string | null;
+}
+
+export interface PnlPeriodBucket {
+  realized: number;
+  unrealized: number;
+  total: number;
+}
+
+export interface PnlSummaryResponse {
+  account: AccountInfo;
+  byPeriod: {
+    session: PnlPeriodBucket;
+    today: PnlPeriodBucket;
+    week: PnlPeriodBucket;
+  };
+  bySymbol: Array<{
+    symbol: string;
+    realized: number;
+    unrealized: number;
+    trades: number;
+  }>;
+}
+
+export interface DealInfo {
+  ticket: number;
+  order: number;
+  positionId: number;
+  symbol: string;
+  profit: number;
+  commission: number;
+  swap: number;
+  time: string;
+  magic: number;
+  comment: string;
+}
+
+/** Closing deal for a fully-closed MT5 position (reconciler exit price). */
+export interface PositionCloseDeal {
+  ticket: number;
+  positionId: number;
+  symbol: string;
+  price: number;
+  profit: number;
+  commission: number;
+  swap: number;
+  /** profit + commission + swap in account currency. */
+  realizedUsd: number;
+  time: string | null;
+  magic: number;
 }
 
 /** Successful `order_send` result returned by Phase 1 sidecar. */

@@ -1,8 +1,10 @@
-# MT5 integration design (future)
+# MT5 integration design
 
-This document captures the shape of the FUTURE integration between Atlas
-setups and MT5 orders. Implementation is **not** part of the current sprint —
-the wrapper landed standalone, takes primitives only, and has no DB access.
+**Status (2026-06-10):** Live execution is implemented behind `MT5_LIVE_EXECUTION_ENABLED`.
+See `trading-agent/src/broker/` (`brokerService.ts`, `driftTranslate.ts`, `brokerReconciler.ts`,
+`sessionLossGuard.ts`) and dashboard routes `/api/broker/live-execution`, `/api/broker/execution-panel`.
+
+This document captures the integration between Atlas setups and MT5 orders.
 
 The goal is to turn paper-tracked setups (rows in the `setups` table) into
 real broker orders, and reconcile the two so the database always reflects the
@@ -130,7 +132,24 @@ Today, `outcomeJob` walks candles to detect SL/TP hits. With brokers:
 
 - Subscribe to position-closed events.
 - Compute realised PnL directly from the broker (no slippage estimation).
-- `closeSource = "broker"` instead of `"candle"`.
+-   `closeSource = "broker"` instead of `"candle"`.
+
+## Drift translation (feed offset)
+
+Atlas stores entry/stop/target in TwelveData coordinates. MT5 uses broker bar
+closes that may differ slightly. At each place/modify, `driftTranslate.ts`:
+
+1. For each TF in `MT5_DRIFT_TIMEFRAMES` (default `5min,15min,1h`), load the
+   latest TwelveData bar close from Redis and the **aligned** MT5 bar close
+   from `GET /symbol/{symbol}/candles`.
+2. Compute `offset = MT5_close − TwelveData_close` per TF.
+3. **Drift** = average of offsets. Shift entry/stop/target by that amount
+   (parallel shift; DB columns unchanged).
+4. Fail closed if `|drift|` exceeds `MT5_MAX_DRIFT_PIPS` or refs are stale
+   (`MT5_ATLAS_REF_MAX_AGE_MS`).
+
+Live MT5 tick mid is still fetched for limit/stop **side** selection only
+(`derivePendingSide`), not for drift magnitude.
 
 ## Reconciliation cron
 

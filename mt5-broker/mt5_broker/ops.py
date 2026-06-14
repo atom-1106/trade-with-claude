@@ -632,6 +632,68 @@ def get_position(ticket: int) -> tuple[bool, dict[str, Any] | None, dict[str, An
     return False, None, _err("POSITION_NOT_FOUND", f"position ticket={ticket} not found (closed positions are queried via history)")
 
 
+def get_position_close_deal(
+    position_ticket: int,
+    magic: int,
+) -> tuple[bool, dict[str, Any] | None, dict[str, Any] | None]:
+    """Return the latest OUT deal for a closed position (reconciler exit price)."""
+    nc = _ensure()
+    if nc is not None:
+        return nc
+    mt5 = mt5_session.get_mt5()
+    ticket = int(position_ticket)
+
+    open_pos = mt5.positions_get(ticket=ticket) or []
+    if open_pos:
+        return False, None, _err(
+            "POSITION_STILL_OPEN",
+            f"position ticket={ticket} still open",
+        )
+
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    lookback = now - timedelta(days=30)
+    deals = mt5.history_deals_get(lookback, now + timedelta(days=1), position=ticket) or []
+    if not deals:
+        deals = mt5.history_deals_get(position=ticket) or []
+
+    deals = [d for d in deals if int(getattr(d, "magic", 0) or 0) == int(magic)]
+    if not deals:
+        return False, None, _err(
+            "CLOSE_DEAL_NOT_FOUND",
+            f"no deal history for position ticket={ticket} magic={magic}",
+        )
+
+    out_types = {
+        int(getattr(mt5, "DEAL_ENTRY_OUT", 1)),
+        int(getattr(mt5, "DEAL_ENTRY_OUT_BY", 3)),
+        int(getattr(mt5, "DEAL_ENTRY_INOUT", 2)),
+    }
+    out_deals = [d for d in deals if int(getattr(d, "entry", 0) or 0) in out_types]
+    close_deal = max(
+        out_deals or deals,
+        key=lambda d: int(getattr(d, "time", 0) or 0),
+    )
+
+    profit = float(getattr(close_deal, "profit", 0) or 0)
+    commission = float(getattr(close_deal, "commission", 0) or 0)
+    swap = float(getattr(close_deal, "swap", 0) or 0)
+    data = {
+        "ticket": int(close_deal.ticket),
+        "position_id": int(getattr(close_deal, "position_id", ticket) or ticket),
+        "symbol": str(close_deal.symbol),
+        "price": float(close_deal.price),
+        "profit": profit,
+        "commission": commission,
+        "swap": swap,
+        "realized_usd": profit + commission + swap,
+        "time": _ts(getattr(close_deal, "time", None)),
+        "magic": int(magic),
+    }
+    return True, data, None
+
+
 def list_orders_by_magic(magic: int) -> tuple[bool, dict[str, Any] | None, dict[str, Any] | None]:
     nc = _ensure()
     if nc is not None:
@@ -648,3 +710,23 @@ def list_positions_by_magic(magic: int) -> tuple[bool, dict[str, Any] | None, di
     mt5 = mt5_session.get_mt5()
     positions = mt5.positions_get(magic=int(magic)) or []
     return True, {"positions": [_position_to_info(p).model_dump() for p in positions]}, None
+
+
+def get_order_by_client_id(magic: int, client_order_id: str) -> tuple[bool, dict[str, Any] | None, dict[str, Any] | None]:
+    existing, kind = _find_existing_by_client_id(magic, client_order_id)
+    if existing is None or kind != "order":
+        return False, None, _err("ORDER_NOT_FOUND", f"no pending order for client_order_id={client_order_id!r}")
+    return True, existing.model_dump(), None
+
+
+def get_position_by_client_id(magic: int, client_order_id: str) -> tuple[bool, dict[str, Any] | None, dict[str, Any] | None]:
+    existing, kind = _find_existing_by_client_id(magic, client_order_id)
+    if existing is None or kind != "position":
+        return False, None, _err("POSITION_NOT_FOUND", f"no open position for client_order_id={client_order_id!r}")
+    return True, existing.model_dump(), None
+
+
+def get_pnl_summary(magic: int, session_from: str | None = None) -> tuple[bool, dict[str, Any] | None, dict[str, Any] | None]:
+    from .pnl import pnl_summary
+
+    return pnl_summary(magic, session_from)

@@ -37,6 +37,11 @@ class _FakeMT5:
     ORDER_STATE_CANCELED = 5
     ORDER_STATE_EXPIRED = 7
 
+    DEAL_ENTRY_IN = 0
+    DEAL_ENTRY_OUT = 1
+    DEAL_ENTRY_INOUT = 2
+    DEAL_ENTRY_OUT_BY = 3
+
     # Timeframe constants (subset). Real MT5 uses opaque integers; tests only
     # need name → unique-int.
     TIMEFRAME_M1 = 1
@@ -54,6 +59,7 @@ class _FakeMT5:
         self.pending_orders: list[Any] = []
         self.positions: list[Any] = []
         self.history_orders: list[Any] = []
+        self.history_deals: list[Any] = []
         self.next_send_result: Any = None
         self._initialized = False
         self._account = types.SimpleNamespace(
@@ -121,6 +127,24 @@ class _FakeMT5:
             out = [p for p in out if int(p.ticket) == int(ticket)]
         if magic is not None:
             out = [p for p in out if int(p.magic) == int(magic)]
+        return out
+
+    def history_deals_get(
+        self,
+        date_from: Any = None,
+        date_to: Any = None,
+        group: str = "*",
+        ticket: int | None = None,
+        position: int | None = None,
+    ) -> list[Any]:
+        out = list(self.history_deals)
+        if ticket is not None:
+            out = [d for d in out if int(d.ticket) == int(ticket)]
+        if position is not None:
+            out = [
+                d for d in out
+                if int(getattr(d, "position_id", 0)) == int(position)
+            ]
         return out
 
     def order_send(self, request: dict[str, Any]) -> Any:

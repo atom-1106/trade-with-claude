@@ -25,6 +25,7 @@ from .models import (
     PlaceOrderRequest,
     PositionEnvelope,
     PositionListEnvelope,
+    PositionCloseDealEnvelope,
     SendEnvelope,
     SymbolEnvelope,
     SymbolTickEnvelope,
@@ -432,6 +433,26 @@ def position_get(ticket: int = Path(..., description="MT5 position ticket.", exa
     return _envelope(ok, data=data, error=err)
 
 
+@router.get(
+    "/position/{ticket}/close-deal",
+    response_model=PositionCloseDealEnvelope,
+    tags=["position", "reconciliation"],
+    summary="Closing deal for a fully-closed position",
+    description=(
+        "Returns the latest OUT deal for a closed MT5 position. Used by the "
+        "trading-agent reconciler to record the real exit price after SL/TP/"
+        "manual close. Returns `POSITION_STILL_OPEN` if the position is open, "
+        "or `CLOSE_DEAL_NOT_FOUND` when deal history is not yet available."
+    ),
+)
+def position_close_deal(
+    ticket: int = Path(..., description="MT5 position ticket.", examples=[7770001]),
+    magic: int = Query(..., description="Magic number filter.", examples=[420692]),
+) -> JSONResponse:
+    ok, data, err = ops.get_position_close_deal(ticket, magic)
+    return _envelope(ok, data=data, error=err)
+
+
 # ---------- list by magic -------------------------------------------------
 
 
@@ -460,6 +481,47 @@ def orders_list(magic: int = Query(..., description="Magic number to filter by."
 )
 def positions_list(magic: int = Query(..., description="Magic number to filter by.", examples=[420692])) -> JSONResponse:
     ok, data, err = ops.list_positions_by_magic(magic)
+    return _envelope(ok, data=data, error=err)
+
+
+@router.get(
+    "/order/by-client-id",
+    response_model=OrderEnvelope,
+    tags=["reconciliation"],
+    summary="Lookup pending order by client_order_id",
+)
+def order_by_client_id(
+    magic: int = Query(...),
+    client_order_id: str = Query(..., alias="client_order_id"),
+) -> JSONResponse:
+    ok, data, err = ops.get_order_by_client_id(magic, client_order_id)
+    return _envelope(ok, data=data, error=err)
+
+
+@router.get(
+    "/position/by-client-id",
+    response_model=PositionEnvelope,
+    tags=["reconciliation"],
+    summary="Lookup open position by client_order_id",
+)
+def position_by_client_id(
+    magic: int = Query(...),
+    client_order_id: str = Query(..., alias="client_order_id"),
+) -> JSONResponse:
+    ok, data, err = ops.get_position_by_client_id(magic, client_order_id)
+    return _envelope(ok, data=data, error=err)
+
+
+@router.get(
+    "/account/pnl-summary",
+    tags=["reconciliation"],
+    summary="Aggregated P/L by period and symbol (magic-filtered)",
+)
+def account_pnl_summary(
+    magic: int = Query(...),
+    session_from: str | None = Query(None, alias="session_from"),
+) -> JSONResponse:
+    ok, data, err = ops.get_pnl_summary(magic, session_from)
     return _envelope(ok, data=data, error=err)
 
 

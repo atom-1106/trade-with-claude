@@ -13,6 +13,8 @@ export type BrokerErrorCode =
   | "IDEMPOTENT_HIT"
   | "ORDER_NOT_FOUND"
   | "POSITION_NOT_FOUND"
+  | "POSITION_STILL_OPEN"
+  | "CLOSE_DEAL_NOT_FOUND"
   | "REJECTED"
   | "INTERNAL"
   /** Client-side: HTTP transport failed. */
