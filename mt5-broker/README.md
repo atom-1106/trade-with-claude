@@ -5,9 +5,10 @@ package and exposes JSON HTTP endpoints for order placement, modification,
 cancellation, querying, and symbol metadata.
 
 The TypeScript trading-agent talks to this sidecar via
-[trading-agent/src/broker/mt5/](../trading-agent/src/broker/mt5/). This sprint
-ships the wrapper as **standalone**: the agent does NOT yet route real orders
-through it. Future integration is described in
+[trading-agent/src/broker/mt5/](../trading-agent/src/broker/mt5/). When
+`MT5_LIVE_EXECUTION_ENABLED` is true, the worker routes real orders through
+`brokerService.ts`. See
+[docs/mt5-live-execution-plan.md](../docs/mt5-live-execution-plan.md) and
 [docs/mt5-integration-design.md](../docs/mt5-integration-design.md).
 
 ## Why a sidecar?
@@ -114,15 +115,21 @@ All responses share a common envelope:
 | ------ | -------------------- | --------------------------------------------------------------- |
 | GET    | `/health`            | Liveness + account snapshot                                     |
 | GET    | `/symbol/{symbol}`   | Tick size/value, lot step, stops level, trade mode              |
+| GET    | `/symbol/{symbol}/tick` | Live bid/ask/spread                                          |
+| GET    | `/symbol/{symbol}/candles` | Historical OHLC (drift translation)                       |
 | POST   | `/order/place`       | Place pending or market order (idempotent by `magic`+`comment`) |
 | POST   | `/order/modify`      | Modify pending price/SL/TP/expiry                               |
 | POST   | `/order/cancel`      | Cancel pending order                                            |
 | POST   | `/position/modify`   | Modify open position SL/TP                                      |
 | POST   | `/position/close`    | Close position (full or partial via `volume`)                   |
 | GET    | `/order/{ticket}`    | Order state (pending/filled/cancelled/expired)                  |
-| GET    | `/position/{ticket}` | Position state + current PnL                                    |
+| GET    | `/position/{ticket}` | Open position + current PnL                                     |
+| GET    | `/position/{ticket}/close-deal` | Closing deal price + realized USD (reconciler)         |
 | GET    | `/orders?magic=N`    | List pending orders by magic                                    |
 | GET    | `/positions?magic=N` | List open positions by magic                                    |
+| GET    | `/order/by-client-id` | Lookup pending order by `client_order_id`                      |
+| GET    | `/position/by-client-id` | Lookup open position by `client_order_id`                   |
+| GET    | `/account/pnl-summary` | Session/today/week P/L by magic (loss cap + dashboard)       |
 
 ## Idempotency
 
@@ -150,6 +157,8 @@ same comment. If found, the response is `ok=false` with
 | `IDEMPOTENT_HIT`      | Existing order/position already matches client_order_id      | no — treat as success       |
 | `ORDER_NOT_FOUND`     | ticket not found among pending or history                    | no                          |
 | `POSITION_NOT_FOUND`  | ticket not found among open positions                        | no                          |
+| `POSITION_STILL_OPEN` | close-deal called while position still open                  | yes (retry after close)     |
+| `CLOSE_DEAL_NOT_FOUND`| no deal history for closed position yet                      | yes (reconciler retries)    |
 | `REJECTED`            | Generic broker rejection (with `mt5_retcode`)                | inspect retcode             |
 | `INTERNAL`            | Sidecar bug                                                  | no                          |
 

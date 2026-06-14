@@ -1,8 +1,12 @@
 # MT5 integration design
 
-**Status (2026-06-10):** Live execution is implemented behind `MT5_LIVE_EXECUTION_ENABLED`.
-See `trading-agent/src/broker/` (`brokerService.ts`, `driftTranslate.ts`, `brokerReconciler.ts`,
-`sessionLossGuard.ts`) and dashboard routes `/api/broker/live-execution`, `/api/broker/execution-panel`.
+**Status (2026-06-13):** Live execution is **shipped** behind `MT5_LIVE_EXECUTION_ENABLED`
+(default off). Implementation plan: [mt5-live-execution-plan.md](./mt5-live-execution-plan.md).
+
+Code: `trading-agent/src/broker/` (`brokerService.ts`, `driftTranslate.ts`,
+`brokerReconciler.ts`, `brokerCloseOutcome.ts`, `sessionLossGuard.ts`).
+Dashboard: `/api/broker/live-execution`, `/api/broker/execution-panel`.
+Sidecar close price: `GET /position/{ticket}/close-deal`.
 
 This document captures the integration between Atlas setups and MT5 orders.
 
@@ -49,9 +53,8 @@ live broker state.
                                           └──────────────────┘
 ```
 
-Both grey boxes (`brokerService.ts`, reconciliation cron) are **out of scope**
-for this sprint. They depend on the wrapper but require careful design
-around partial failures, retries, and DB schema.
+`brokerService.ts` and the 30s reconciler (`brokerReconciler.ts`) are **implemented**.
+See the plan doc for endpoint tables and verification steps.
 
 ## Setup payload extension
 
@@ -153,18 +156,18 @@ Live MT5 tick mid is still fetched for limit/stop **side** selection only
 
 ## Reconciliation cron
 
-Runs every 30s alongside `worker/keepalive`:
+Runs every 30s from `startBrokerReconciler()` when live execution is ON:
 
-1. `listOrdersByMagic(MT5_BROKER_MAGIC)` → set of (ticket → lots).
-2. `listPositionsByMagic(MT5_BROKER_MAGIC)` → set of (ticket → lots).
-3. Query DB: setups with `status IN ('armed', 'triggered_open')` AND
-   `payload.broker.ticket IS NOT NULL`.
-4. Diff:
-   - DB-only ticket → broker-side cancellation/fill we missed → fetch
-     `/order/{ticket}` to learn final state, drive lifecycle transition.
-   - Broker-only ticket with our magic → manual broker action; alert critic.
-   - Both present → no-op (touch `lastSyncTs`).
-5. On any drift > N times in M minutes → critic-side `BROKER_DRIFT` alert.
+1. `listOrdersByMagic` / `listPositionsByMagic` — broker state by magic.
+2. Query DB: setups in `armed` or `triggered_open` with broker payload.
+3. **Fill:** armed setup + open position → `onBrokerFill` → `triggered_open`.
+4. **Close:** `triggered_open` + position gone → `GET /position/{ticket}/close-deal`
+   for real exit price (not entry); `onBrokerClose` writes outcome + R.
+5. **Re-place:** armed + no pending and no ticket → `placeForSetup`.
+6. **Orphans:** pending orders with magic but no active setup → cancel.
+
+If close-deal is not yet in MT5 history, reconciler logs `close_deal_pending`
+and retries on the next tick.
 
 ## Test environments
 
@@ -193,16 +196,17 @@ Magics never overlap so reconciliation by magic is environment-isolated.
    box; sidecar can implement long-poll on `/order/{ticket}/wait` or convert
    the polling cron to push via Server-Sent Events. Polling wins for v1.
 
-## Migration plan (when integration sprint kicks off)
+## Migration plan — completed vs remaining
 
-1. Land `brokerService.ts` (DB-aware orchestrator).
-2. Add JSONB validation for `payload.broker` (zod schema in dbStore).
-3. Wire `proposeSetup` first (create-only path) behind a feature flag.
-4. Run shadow-mode for one week: agent decides + DB tracks + broker places
-   on demo account. Reconcile drift but don't act on it.
-5. Wire `mutateSetup` (update + cancel).
-6. Replace candle-based trigger detection with broker fill events.
-7. Replace candle-based outcome detection with broker close events.
-8. Promote magic 420692 → 420691 for prod cutover.
+| Step | Status |
+| ---- | ------ |
+| `brokerService.ts` + migration 016 | Done |
+| Wire propose/mutate/cancel | Done |
+| Disable candle trigger/outcome when live ON | Done |
+| Reconciler fill/close + close-deal exit price | Done |
+| Dashboard toggle + execution panel | Done |
+| JSONB zod validation for `payload.broker` | Deferred |
+| Prod magic 420691 cutover | Deferred |
+| Critic `BROKER_DRIFT` alert | Deferred |
 
-Each step ships behind its own flag so rollback is one-env-var away.
+Rollback: dashboard toggle OFF (one click).

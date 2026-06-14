@@ -1,7 +1,28 @@
 # MT5 broker — TypeScript client
 
 Thin typed HTTP client for the [Python sidecar](../../../../mt5-broker/README.md).
-Talks to `http://127.0.0.1:8770` (configurable).
+Talks to `http://127.0.0.1:8770` (configurable via `MT5_BROKER_URL`).
+
+**Integration layer (live execution ON):** [brokerService.ts](../brokerService.ts),
+[driftTranslate.ts](../driftTranslate.ts), [brokerReconciler.ts](../brokerReconciler.ts).
+
+**Plan & endpoints:** [docs/mt5-live-execution-plan.md](../../../../docs/mt5-live-execution-plan.md)
+
+## Client methods
+
+| Method | Sidecar path |
+| ------ | ------------ |
+| `getHealth()` | GET `/health` |
+| `getSymbolSpec(symbol)` | GET `/symbol/{symbol}` |
+| `getSymbolTick(symbol)` | GET `/symbol/{symbol}/tick` |
+| `getCandles(...)` | GET `/symbol/{symbol}/candles` |
+| `placeOrder` / `modifyOrder` / `cancelOrder` | POST `/order/*` |
+| `modifyPosition` / `closePosition` | POST `/position/*` |
+| `getOrder` / `getPosition` | GET `/order|position/{ticket}` |
+| `getPositionCloseDeal(ticket, magic)` | GET `/position/{ticket}/close-deal` |
+| `listOrdersByMagic` / `listPositionsByMagic` | GET `/orders`, `/positions` |
+| `getOrderByClientId` / `getPositionByClientId` | GET `/*/by-client-id` |
+| `getPnlSummary(magic, sessionFrom?)` | GET `/account/pnl-summary` |
 
 ## Surface
 
@@ -36,7 +57,7 @@ const place = await client.placeOrder({
   stopLoss: 1.095,
   takeProfit: 1.11,
   magic: config.MT5_BROKER_MAGIC,
-  clientOrderId: `setup-${setupId}`,
+  clientOrderId: String(setupId),
 });
 
 if (!place.ok) {
@@ -70,7 +91,7 @@ if (!result.ok) {
 
 `sizeOrder()` is pure and DOES NOT call the broker. Pass it the symbol spec,
 risk budget, entry, and stop. Returns lots rounded DOWN to `lot_step`,
-clamped to `[minLot, maxLot]`.
+clamped to `[minLot, maxLot]` (caps at `max_lot` with warning when risk exceeded).
 
 For non-USD-quote symbols on a USD account (e.g. `USD/JPY`), pass
 `quoteToAccountFx` so risk-per-lot stays in account currency. Default 1.0
@@ -82,39 +103,39 @@ bump risk, increase stop distance, or skip the trade.
 
 ## Idempotency
 
-The wrapper takes `clientOrderId` as primitive — caller chooses the format.
-Recommended pattern when this is wired into setups:
-`clientOrderId = setupId` (24-char uuid). The sidecar stores it as
-`atlas:<clientOrderId>` in the MT5 comment. Replays of the same place call
-return `IDEMPOTENT_HIT` with the matched ticket — caller no-ops.
+`clientOrderId` = setup id (string). Sidecar stores `atlas:<clientOrderId>` in
+the MT5 comment (truncated to broker-safe length). Replays return
+`IDEMPOTENT_HIT` with `existing_ticket` — treat as success.
 
-**The wrapper takes primitives only — no `setupId`, no DB writes, no Atlas-
-specific knowledge.** The future integration layer (different sprint) maps
-setupId ↔ ticket in `setups.payload.broker`. See
-[docs/mt5-integration-design.md](../../../../docs/mt5-integration-design.md).
+`brokerService.ts` maps setup lifecycle ↔ ticket in `setups.payload.broker`.
 
-## Future call sites (not wired this sprint)
+## Wired call sites (live execution ON)
 
-| Atlas action                                                               | Broker call                                                     |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `proposeMutate.proposeSetup` (after `insertSetup`)                         | `placeOrder({ side: ..._limit, ... })`                          |
-| `proposeMutate.mutateSetup action=update` (currentEntry/stop/target patch) | `modifyOrder` if `armed`; `modifyPosition` if `triggered_open`  |
-| `proposeMutate.mutateSetup action=cancel` (when `armed`)                   | `cancelOrder`                                                   |
-| Trigger detection (`agentSetupReevaluator`)                                | replaced by broker fill webhook                                 |
-| Outcome detection (`outcomeJob`)                                           | replaced by broker close webhook (positions auto-closed by MT5) |
+| Atlas action | Broker call |
+| ------------ | ----------- |
+| `proposeSetup` (armed) | `brokerService.placeForSetup` |
+| `mutateSetup` update | `modifyOrder` / `modifyPosition` |
+| `mutateSetup` cancel (armed) | `cancelOrder` |
+| `mutateSetup` cancel (triggered_open) | `closePosition` |
+| Reconciler fill | `onBrokerFill` |
+| Reconciler close | `getPositionCloseDeal` → `onBrokerClose` |
+| Toggle OFF | `cancelAllPendingByMagic` |
+
+Candle entry trigger and outcome job are **disabled** when live execution is ON.
 
 ## Tests
 
 ```pwsh
 cd trading-agent
-npx vitest run tests/broker.mt5.client.test.ts tests/broker.mt5.sizeOrder.test.ts
+npx vitest run tests/broker.
 ```
 
-20 unit tests. Live integration walkthrough:
+Live integration:
 
 ```pwsh
 $env:MT5_INTEGRATION = "1"
 npx tsx scripts/mt5-integration-test.ts
+npx tsx scripts/mt5-lifecycle-walkthrough.ts
 ```
 
 Requires the Python sidecar running with a demo MT5 terminal.

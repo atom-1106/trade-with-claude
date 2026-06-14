@@ -654,6 +654,7 @@ broker fill/close events are authoritative (candle trigger and outcome detection
 are disabled).
 
 Design reference: [docs/mt5-integration-design.md](docs/mt5-integration-design.md) ·
+Implementation plan: [docs/mt5-live-execution-plan.md](docs/mt5-live-execution-plan.md) ·
 Sidecar API: [mt5-broker/README.md](mt5-broker/README.md)
 
 ### 10a. Prerequisites
@@ -723,7 +724,7 @@ It polls `GET /api/broker/execution-panel` every 10s while the Config tab is ope
 | Setup **cancelled** / reevaluator expiry | `cancelOrder` on pending ticket |
 | Manual bail (triggered_open) | `closePosition` at market; broker fill price used for outcome |
 | **Fill** | 30s reconciler → `triggered_open` (candle entry touch disabled) |
-| **Exit** | Reconciler → `closed` from broker (candle SL/TP/outcome job disabled) |
+| **Exit** | Reconciler → `closed` via `/position/{ticket}/close-deal` fill price (candle outcome job disabled) |
 | **Toggle OFF** | Cancels **pending** agent orders only; **open positions keep running** |
 | **Loss cap hit** | Auto-OFF + cancel pending; never auto-ON; reset only on next manual ON |
 

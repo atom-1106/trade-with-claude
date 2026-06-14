@@ -36,6 +36,18 @@
             "title": "Margin Free",
             "type": "number"
           },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Account holder display name from MT5.",
+            "title": "Name"
+          },
           "server": {
             "title": "Server",
             "type": "string"
@@ -583,6 +595,18 @@
             "title": "Magic",
             "type": "integer"
           },
+          "position_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linked position ticket when state=filled.",
+            "title": "Position Id"
+          },
           "setup_time": {
             "anyOf": [
               {
@@ -816,6 +840,109 @@
           "client_order_id"
         ],
         "title": "PlaceOrderRequest",
+        "type": "object"
+      },
+      "PositionCloseDeal": {
+        "description": "Closing deal for a fully-closed MT5 position.",
+        "properties": {
+          "commission": {
+            "title": "Commission",
+            "type": "number"
+          },
+          "magic": {
+            "title": "Magic",
+            "type": "integer"
+          },
+          "position_id": {
+            "description": "MT5 position identifier.",
+            "title": "Position Id",
+            "type": "integer"
+          },
+          "price": {
+            "description": "Fill price of the closing deal.",
+            "title": "Price",
+            "type": "number"
+          },
+          "profit": {
+            "title": "Profit",
+            "type": "number"
+          },
+          "realized_usd": {
+            "description": "profit + commission + swap in account currency.",
+            "title": "Realized Usd",
+            "type": "number"
+          },
+          "swap": {
+            "title": "Swap",
+            "type": "number"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "ticket": {
+            "description": "MT5 deal ticket for the closing fill.",
+            "title": "Ticket",
+            "type": "integer"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ISO-8601 UTC close time.",
+            "title": "Time"
+          }
+        },
+        "required": [
+          "ticket",
+          "position_id",
+          "symbol",
+          "price",
+          "profit",
+          "commission",
+          "swap",
+          "realized_usd",
+          "magic"
+        ],
+        "title": "PositionCloseDeal",
+        "type": "object"
+      },
+      "PositionCloseDealEnvelope": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PositionCloseDeal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokerError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PositionCloseDealEnvelope",
         "type": "object"
       },
       "PositionEnvelope": {
@@ -1396,6 +1523,62 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/account/pnl-summary": {
+      "get": {
+        "operationId": "account_pnl_summary_account_pnl_summary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "magic",
+            "required": true,
+            "schema": {
+              "title": "Magic",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session From"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Aggregated P/L by period and symbol (magic-filtered)",
+        "tags": [
+          "reconciliation"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "description": "Returns process liveness, MT5 connection status, account snapshot, and terminal version. **Hit this first** before any other call \u2014 every other endpoint assumes `mt5_connected: true`.\n\n**Reading the response:**\n- `data.ok` \u2014 sidecar process is alive (always true here).\n- `data.mt5_connected` \u2014 terminal is reachable.\n- `data.account` \u2014 populated only when connected.",
@@ -1433,6 +1616,57 @@
         "summary": "Liveness + connection status",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/order/by-client-id": {
+      "get": {
+        "operationId": "order_by_client_id_order_by_client_id_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "magic",
+            "required": true,
+            "schema": {
+              "title": "Magic",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_order_id",
+            "required": true,
+            "schema": {
+              "title": "Client Order Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lookup pending order by client_order_id",
+        "tags": [
+          "reconciliation"
         ]
       }
     },
@@ -1719,6 +1953,57 @@
         ]
       }
     },
+    "/position/by-client-id": {
+      "get": {
+        "operationId": "position_by_client_id_position_by_client_id_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "magic",
+            "required": true,
+            "schema": {
+              "title": "Magic",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_order_id",
+            "required": true,
+            "schema": {
+              "title": "Client Order Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lookup open position by client_order_id",
+        "tags": [
+          "reconciliation"
+        ]
+      }
+    },
     "/position/close": {
       "post": {
         "description": "Closes the position at the current bid (long) or ask (short).\n\n**Partial close**: pass `volume` < current position volume (must respect `lot_step`). The remaining volume stays open as a separate MT5 position with a fresh ticket \u2014 the original ticket is closed.",
@@ -1848,6 +2133,69 @@
         "summary": "Read an open position by ticket",
         "tags": [
           "position"
+        ]
+      }
+    },
+    "/position/{ticket}/close-deal": {
+      "get": {
+        "description": "Returns the latest OUT deal for a closed MT5 position. Used by the trading-agent reconciler to record the real exit price after SL/TP/manual close. Returns `POSITION_STILL_OPEN` if the position is open, or `CLOSE_DEAL_NOT_FOUND` when deal history is not yet available.",
+        "operationId": "position_close_deal_position__ticket__close_deal_get",
+        "parameters": [
+          {
+            "description": "MT5 position ticket.",
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "description": "MT5 position ticket.",
+              "examples": [
+                7770001
+              ],
+              "title": "Ticket",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Magic number filter.",
+            "in": "query",
+            "name": "magic",
+            "required": true,
+            "schema": {
+              "description": "Magic number filter.",
+              "examples": [
+                420692
+              ],
+              "title": "Magic",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionCloseDealEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Closing deal for a fully-closed position",
+        "tags": [
+          "position",
+          "reconciliation"
         ]
       }
     },
