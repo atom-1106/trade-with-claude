@@ -394,6 +394,37 @@ def position_close(req: ClosePositionRequest) -> JSONResponse:
     return _envelope(ok, data=data, error=err)
 
 
+# ---------- lookup by client id (must register before /order/{ticket}) -----
+
+
+@router.get(
+    "/order/by-client-id",
+    response_model=OrderEnvelope,
+    tags=["reconciliation"],
+    summary="Lookup pending order by client_order_id",
+)
+def order_by_client_id(
+    magic: int = Query(...),
+    client_order_id: str = Query(..., alias="client_order_id"),
+) -> JSONResponse:
+    ok, data, err = ops.get_order_by_client_id(magic, client_order_id)
+    return _envelope(ok, data=data, error=err)
+
+
+@router.get(
+    "/position/by-client-id",
+    response_model=PositionEnvelope,
+    tags=["reconciliation"],
+    summary="Lookup open position by client_order_id",
+)
+def position_by_client_id(
+    magic: int = Query(...),
+    client_order_id: str = Query(..., alias="client_order_id"),
+) -> JSONResponse:
+    ok, data, err = ops.get_position_by_client_id(magic, client_order_id)
+    return _envelope(ok, data=data, error=err)
+
+
 # ---------- order get -----------------------------------------------------
 
 
@@ -481,34 +512,6 @@ def orders_list(magic: int = Query(..., description="Magic number to filter by."
 )
 def positions_list(magic: int = Query(..., description="Magic number to filter by.", examples=[420692])) -> JSONResponse:
     ok, data, err = ops.list_positions_by_magic(magic)
-    return _envelope(ok, data=data, error=err)
-
-
-@router.get(
-    "/order/by-client-id",
-    response_model=OrderEnvelope,
-    tags=["reconciliation"],
-    summary="Lookup pending order by client_order_id",
-)
-def order_by_client_id(
-    magic: int = Query(...),
-    client_order_id: str = Query(..., alias="client_order_id"),
-) -> JSONResponse:
-    ok, data, err = ops.get_order_by_client_id(magic, client_order_id)
-    return _envelope(ok, data=data, error=err)
-
-
-@router.get(
-    "/position/by-client-id",
-    response_model=PositionEnvelope,
-    tags=["reconciliation"],
-    summary="Lookup open position by client_order_id",
-)
-def position_by_client_id(
-    magic: int = Query(...),
-    client_order_id: str = Query(..., alias="client_order_id"),
-) -> JSONResponse:
-    ok, data, err = ops.get_position_by_client_id(magic, client_order_id)
     return _envelope(ok, data=data, error=err)
 
 
