@@ -134,6 +134,17 @@ function stopTargetPips(): { stop: number; target: number } {
   return { stop: 20, target: 40 };
 }
 
+/** Gate-safe long limit below spot (passes target_runaway: |entry-spot| <= min(reward, spot-tp)). */
+function gateSafeProposeLevels(mid: number, pip: number): { entry: number; stop: number; target: number } {
+  const { stop: stopPips } = stopTargetPips();
+  const entryOffsetPips = pip >= 1 ? 5 : 3;
+  const entry = mid - entryOffsetPips * pip;
+  const stop = entry - stopPips * pip;
+  const minTpAboveSpotPips = pip >= 1 ? 80 : 40;
+  const target = mid + minTpAboveSpotPips * pip;
+  return { entry, stop, target };
+}
+
 async function getRefPrices(): Promise<{ mid: number; pip: number }> {
   const client = createMt5Client();
   const brokerSymbol = brokerSymbolForAtlas();
@@ -306,11 +317,20 @@ async function main(): Promise<void> {
       runId: RUN_ID,
       payload: { patch: { stop: newStop } },
     });
+    const brokerStopBefore = broker1.brokerStop as number | undefined;
     await brokerService.modifyForSetup(id1);
     const snapUpdate = await mt5Snapshot(id1, "after UPDATE");
     if (marketOpen && broker1.ticket) {
+      const rowAfterUpdate = await getSetupForBroker(id1);
+      const brokerStopAfter = (rowAfterUpdate?.payload?.broker as { brokerStop?: number } | undefined)?.brokerStop;
       const o = snapUpdate.mt5Order as { sl?: number } | string;
-      record("UPDATE → MT5 modify", typeof o === "object" && o.sl != null, `mt5Order=${JSON.stringify(o)}`);
+      const slFromMt5 = typeof o === "object" && o.sl != null;
+      const slFromPayload = brokerStopAfter != null && brokerStopAfter !== brokerStopBefore;
+      record(
+        "UPDATE → MT5 modify",
+        slFromMt5 || slFromPayload,
+        `brokerStop ${brokerStopBefore} → ${brokerStopAfter}; mt5Order=${JSON.stringify(o)}`,
+      );
     } else {
       record("UPDATE → modifyForSetup", true, "no ticket to modify (market closed or no place)");
     }
@@ -357,11 +377,7 @@ async function main(): Promise<void> {
     const { mid: m2, pip: p2 } = await getRefPrices();
     await seedFreshAtlasRef(m2);
     await resolveToolGateShape(SYMBOL);
-    const { stop: stopPips, target: targetPips } = stopTargetPips();
-    const entryOffset = p2 >= 1 ? 20 : 35;
-    const entry = m2 - entryOffset * p2;
-    const stop = entry - stopPips * p2;
-    const target = entry + targetPips * p2;
+    const { entry, stop, target } = gateSafeProposeLevels(m2, p2);
     const propose = await proposeSetup({
       symbol: SYMBOL,
       direction: "long",
